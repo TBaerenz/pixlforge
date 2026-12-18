@@ -1,6 +1,6 @@
-import React, { useRef } from 'react';
+import React, { useRef, useState } from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
-import { ShieldCheck } from 'lucide-react';
+import { Redo2, ShieldCheck, Undo2 } from 'lucide-react';
 import { useDocumentStore } from '../../store/documentStore';
 import { useToolStore } from '../../store/toolStore';
 import { useUIStore } from '../../store/uiStore';
@@ -42,10 +42,11 @@ const triggerClass =
   'px-2.5 py-1 text-[12px] font-medium text-[#d4d4d8] hover:text-white hover:bg-[#2a2a30] data-[state=open]:bg-[#2a2a30] data-[state=open]:text-white rounded-sm outline-none transition-colors whitespace-nowrap shrink-0 cursor-pointer';
 
 const contentClass =
-  'z-50 min-w-[230px] bg-[#212126] border border-[#3a3a44] rounded-md p-1 shadow-xl';
+  'z-50 min-w-[250px] bg-[#212126] border border-[#3a3a44] rounded-md p-1 shadow-xl';
 
 export const MenuBar: React.FC = () => {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [openMenu, setOpenMenu] = useState<string | null>(null);
 
   const documents = useDocumentStore((s) => s.documents);
   const activeDocumentId = useDocumentStore((s) => s.activeDocumentId);
@@ -54,11 +55,16 @@ export const MenuBar: React.FC = () => {
   const undo = useDocumentStore((s) => s.undo);
   const redo = useDocumentStore((s) => s.redo);
   const closeDocument = useDocumentStore((s) => s.closeDocument);
-  const openImageAsDocument = useDocumentStore((s) => s.openImageAsDocument);
+  const openAnyFileAsDocument = useDocumentStore((s) => s.openAnyFileAsDocument);
+  const exportActiveAsPxf = useDocumentStore((s) => s.exportActiveAsPxf);
   const addRasterLayer = useDocumentStore((s) => s.addRasterLayer);
+  const addVectorLayer = useDocumentStore((s) => s.addVectorLayer);
   const addGroupLayer = useDocumentStore((s) => s.addGroupLayer);
   const duplicateActiveLayer = useDocumentStore((s) => s.duplicateActiveLayer);
   const deleteActiveLayer = useDocumentStore((s) => s.deleteActiveLayer);
+  const clearSelection = useDocumentStore((s) => s.clearSelection);
+  const setSelection = useDocumentStore((s) => s.setSelection);
+  const deleteSelectionPixels = useDocumentStore((s) => s.deleteSelectionPixels);
   const clearGuides = useDocumentStore((s) => s.clearGuides);
 
   const setActiveTool = useToolStore((s) => s.setActiveTool);
@@ -90,7 +96,7 @@ export const MenuBar: React.FC = () => {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      await openImageAsDocument(file);
+      await openAnyFileAsDocument(file);
       const doc = useDocumentStore.getState().getActiveDocument();
       if (doc) fitToScreen(doc.width, doc.height);
       setStatusNotification(`Lokal geöffnet: ${file.name}`);
@@ -101,7 +107,7 @@ export const MenuBar: React.FC = () => {
     }
   };
 
-  const handleQuickPngExport = () => {
+  const handleExportFlat = (format: 'image/png' | 'image/jpeg') => {
     if (!activeDoc) return;
     const outCanvas = document.createElement('canvas');
     outCanvas.width = activeDoc.width;
@@ -109,10 +115,14 @@ export const MenuBar: React.FC = () => {
     const ctx = outCanvas.getContext('2d');
     if (!ctx) return;
 
-    if (activeDoc.backgroundColor) {
+    if (format === 'image/jpeg') {
+      ctx.fillStyle = activeDoc.backgroundColor ?? '#18181b';
+      ctx.fillRect(0, 0, activeDoc.width, activeDoc.height);
+    } else if (activeDoc.backgroundColor) {
       ctx.fillStyle = activeDoc.backgroundColor;
       ctx.fillRect(0, 0, activeDoc.width, activeDoc.height);
     }
+
     for (const layer of activeDoc.layers) {
       if (!layer.visible || layer.type === 'group') continue;
       const surface = sharedTextureManager.getSurface(layer.id);
@@ -123,18 +133,47 @@ export const MenuBar: React.FC = () => {
       ctx.restore();
     }
 
-    // Canvas toBlob strips all EXIF/IPTC/XMP metadata automatically
-    outCanvas.toBlob((blob) => {
-      if (!blob) return;
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      const baseName = activeDoc.name.replace(/\.[^.]+$/, '');
-      a.download = `${baseName}_clean.png`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-      setStatusNotification('PNG lokal ohne Metadaten exportiert.');
-    }, 'image/png');
+    outCanvas.toBlob(
+      (blob) => {
+        if (!blob) return;
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        const baseName = activeDoc.name.replace(/\.[^.]+$/, '');
+        a.download = `${baseName}_clean.${format === 'image/png' ? 'png' : 'jpg'}`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        setStatusNotification(
+          `${format === 'image/png' ? 'PNG' : 'JPEG'} lokal ohne EXIF-Metadaten exportiert.`
+        );
+      },
+      format,
+      0.92
+    );
+  };
+
+  const handleSavePxf = async () => {
+    await exportActiveAsPxf();
+    setStatusNotification('Bearbeitbare Projektdatei (.pxf) mit allen Ebenen lokal gespeichert.');
+  };
+
+  const menuProps = (id: string) => ({
+    open: openMenu === id,
+    onOpenChange: (next: boolean) => {
+      setOpenMenu((curr) => (next ? id : curr === id ? null : curr));
+    },
+    modal: false,
+  });
+
+  const onTabMouseEnter = (id: string) => {
+    if (openMenu !== null && openMenu !== id) {
+      setOpenMenu(id);
+    }
+  };
+
+  const closeAndRun = (fn: () => void) => () => {
+    setOpenMenu(null);
+    fn();
   };
 
   return (
@@ -142,7 +181,7 @@ export const MenuBar: React.FC = () => {
       <input
         ref={fileInputRef}
         type="file"
-        accept="image/png,image/jpeg,image/webp,image/svg+xml"
+        accept=".pxf,image/png,image/jpeg,image/webp,image/svg+xml"
         onChange={handleOpenFiles}
         className="hidden"
       />
@@ -159,163 +198,364 @@ export const MenuBar: React.FC = () => {
 
         <nav className="flex items-center gap-0.5 overflow-x-auto">
           {/* Datei */}
-          <DropdownMenu.Root>
-            <DropdownMenu.Trigger className={triggerClass}>Datei</DropdownMenu.Trigger>
+          <DropdownMenu.Root {...menuProps('file')}>
+            <DropdownMenu.Trigger
+              onMouseEnter={() => onTabMouseEnter('file')}
+              className={triggerClass}
+            >
+              Datei
+            </DropdownMenu.Trigger>
             <DropdownMenu.Portal>
               <DropdownMenu.Content className={contentClass} sideOffset={4} align="start">
-                <MenuItem label="Neu..." shortcut="Strg+N" onSelect={() => setActiveModal('new-document')} />
-                <MenuItem label="Lokal öffnen..." shortcut="Strg+O" onSelect={() => fileInputRef.current?.click()} />
+                <MenuItem
+                  label="Neu..."
+                  shortcut="Strg+N"
+                  onSelect={closeAndRun(() => setActiveModal('new-document'))}
+                />
+                <MenuItem
+                  label="Öffnen (Bild oder .pxf Projekt)..."
+                  shortcut="Strg+O"
+                  onSelect={closeAndRun(() => fileInputRef.current?.click())}
+                />
                 <MenuSeparator />
                 <MenuItem
-                  label="Schnellexport als PNG (EXIF-frei)"
+                  label="Projekt speichern (.pxf, bearbeitbar)"
+                  shortcut="Strg+S"
+                  disabled={!activeDoc}
+                  onSelect={closeAndRun(() => {
+                    void handleSavePxf();
+                  })}
+                />
+                <MenuItem
+                  label="Exportieren als PNG (EXIF-frei)"
                   shortcut="Strg+Shift+S"
                   disabled={!activeDoc}
-                  onSelect={handleQuickPngExport}
+                  onSelect={closeAndRun(() => handleExportFlat('image/png'))}
+                />
+                <MenuItem
+                  label="Exportieren als JPEG (EXIF-frei)"
+                  disabled={!activeDoc}
+                  onSelect={closeAndRun(() => handleExportFlat('image/jpeg'))}
                 />
                 <MenuSeparator />
                 <MenuItem
                   label="Dokument schließen"
                   shortcut="Strg+W"
                   disabled={!activeDoc}
-                  onSelect={() => activeDoc && closeDocument(activeDoc.id)}
+                  onSelect={closeAndRun(() => activeDoc && closeDocument(activeDoc.id))}
                 />
               </DropdownMenu.Content>
             </DropdownMenu.Portal>
           </DropdownMenu.Root>
 
           {/* Bearbeiten */}
-          <DropdownMenu.Root>
-            <DropdownMenu.Trigger className={triggerClass}>Bearbeiten</DropdownMenu.Trigger>
+          <DropdownMenu.Root {...menuProps('edit')}>
+            <DropdownMenu.Trigger
+              onMouseEnter={() => onTabMouseEnter('edit')}
+              className={triggerClass}
+            >
+              Bearbeiten
+            </DropdownMenu.Trigger>
             <DropdownMenu.Portal>
               <DropdownMenu.Content className={contentClass} sideOffset={4} align="start">
-                <MenuItem label="Rückgängig" shortcut="Strg+Z" disabled={!historySnap.canUndo} onSelect={undo} />
-                <MenuItem label="Wiederholen" shortcut="Strg+Shift+Z" disabled={!historySnap.canRedo} onSelect={redo} />
+                <MenuItem
+                  label="Rückgängig"
+                  shortcut="Strg+Z"
+                  disabled={!historySnap.canUndo}
+                  onSelect={closeAndRun(undo)}
+                />
+                <MenuItem
+                  label="Wiederholen"
+                  shortcut="Strg+Y"
+                  disabled={!historySnap.canRedo}
+                  onSelect={closeAndRun(redo)}
+                />
                 <MenuSeparator />
-                <MenuItem label="Vorder-/Hintergrundfarbe tauschen" shortcut="X" onSelect={swapColors} />
-                <MenuItem label="Standardfarben (S/W)" shortcut="D" onSelect={resetDefaultColors} />
+                <MenuItem
+                  label="Vorder-/Hintergrundfarbe tauschen"
+                  shortcut="X"
+                  onSelect={closeAndRun(swapColors)}
+                />
+                <MenuItem
+                  label="Standardfarben (S/W)"
+                  shortcut="D"
+                  onSelect={closeAndRun(resetDefaultColors)}
+                />
               </DropdownMenu.Content>
             </DropdownMenu.Portal>
           </DropdownMenu.Root>
 
           {/* Bild */}
-          <DropdownMenu.Root>
-            <DropdownMenu.Trigger className={triggerClass}>Bild</DropdownMenu.Trigger>
+          <DropdownMenu.Root {...menuProps('image')}>
+            <DropdownMenu.Trigger
+              onMouseEnter={() => onTabMouseEnter('image')}
+              className={triggerClass}
+            >
+              Bild
+            </DropdownMenu.Trigger>
             <DropdownMenu.Portal>
               <DropdownMenu.Content className={contentClass} sideOffset={4} align="start">
                 <MenuItem
-                  label="Dokument-Eigenschaften anzeigen"
-                  onSelect={() => setActiveRightTab('properties')}
+                  label="Freistellen / Zuschneiden"
+                  shortcut="C"
+                  onSelect={closeAndRun(() => setActiveTool('crop'))}
                 />
                 <MenuItem
-                  label="Histogramm & Info öffnen"
-                  onSelect={() => setActiveRightTab('info')}
+                  label="Dokument-Eigenschaften"
+                  onSelect={closeAndRun(() => setActiveRightTab('properties'))}
+                />
+                <MenuItem
+                  label="Histogramm & Info"
+                  onSelect={closeAndRun(() => setActiveRightTab('info'))}
                 />
               </DropdownMenu.Content>
             </DropdownMenu.Portal>
           </DropdownMenu.Root>
 
           {/* Ebene */}
-          <DropdownMenu.Root>
-            <DropdownMenu.Trigger className={triggerClass}>Ebene</DropdownMenu.Trigger>
+          <DropdownMenu.Root {...menuProps('layer')}>
+            <DropdownMenu.Trigger
+              onMouseEnter={() => onTabMouseEnter('layer')}
+              className={triggerClass}
+            >
+              Ebene
+            </DropdownMenu.Trigger>
             <DropdownMenu.Portal>
               <DropdownMenu.Content className={contentClass} sideOffset={4} align="start">
-                <MenuItem label="Neue Rasterebene" shortcut="Strg+Shift+N" onSelect={() => addRasterLayer()} />
-                <MenuItem label="Neue Gruppe" onSelect={() => addGroupLayer()} />
-                <MenuItem label="Ebene duplizieren" shortcut="Strg+J" onSelect={duplicateActiveLayer} />
+                <MenuItem
+                  label="Neue Malebene (Raster)"
+                  shortcut="Strg+Shift+N"
+                  onSelect={closeAndRun(() => {
+                    addRasterLayer();
+                  })}
+                />
+                <MenuItem
+                  label="Neue Vektorebene"
+                  onSelect={closeAndRun(() => {
+                    addVectorLayer();
+                  })}
+                />
+                <MenuItem
+                  label="Neue Gruppe"
+                  onSelect={closeAndRun(() => addGroupLayer())}
+                />
+                <MenuItem
+                  label="Ebene duplizieren"
+                  shortcut="Strg+J"
+                  onSelect={closeAndRun(duplicateActiveLayer)}
+                />
                 <MenuSeparator />
                 <MenuItem
                   label="Aktive Ebene löschen"
                   disabled={!activeDoc || activeDoc.layers.length <= 1}
-                  onSelect={deleteActiveLayer}
+                  onSelect={closeAndRun(deleteActiveLayer)}
                 />
               </DropdownMenu.Content>
             </DropdownMenu.Portal>
           </DropdownMenu.Root>
 
           {/* Text */}
-          <DropdownMenu.Root>
-            <DropdownMenu.Trigger className={triggerClass}>Text</DropdownMenu.Trigger>
+          <DropdownMenu.Root {...menuProps('text')}>
+            <DropdownMenu.Trigger
+              onMouseEnter={() => onTabMouseEnter('text')}
+              className={triggerClass}
+            >
+              Text
+            </DropdownMenu.Trigger>
             <DropdownMenu.Portal>
               <DropdownMenu.Content className={contentClass} sideOffset={4} align="start">
-                <MenuItem label="Textwerkzeug aktivieren" shortcut="T" onSelect={() => setActiveTool('text')} />
-                <MenuItem label="Datenschutz & Schriften-Info" onSelect={() => setActiveModal('privacy')} />
+                <MenuItem
+                  label="Textwerkzeug aktivieren"
+                  shortcut="T"
+                  onSelect={closeAndRun(() => setActiveTool('text'))}
+                />
+                <MenuItem
+                  label="Datenschutz & Schriften-Info"
+                  onSelect={closeAndRun(() => setActiveModal('privacy'))}
+                />
               </DropdownMenu.Content>
             </DropdownMenu.Portal>
           </DropdownMenu.Root>
 
           {/* Auswahl */}
-          <DropdownMenu.Root>
-            <DropdownMenu.Trigger className={triggerClass}>Auswahl</DropdownMenu.Trigger>
+          <DropdownMenu.Root {...menuProps('select')}>
+            <DropdownMenu.Trigger
+              onMouseEnter={() => onTabMouseEnter('select')}
+              className={triggerClass}
+            >
+              Auswahl
+            </DropdownMenu.Trigger>
             <DropdownMenu.Portal>
               <DropdownMenu.Content className={contentClass} sideOffset={4} align="start">
-                <MenuItem label="Auswahlrechteck" shortcut="M" onSelect={() => setActiveTool('marquee-rect')} />
-                <MenuItem label="Lasso" shortcut="L" onSelect={() => setActiveTool('lasso')} />
-                <MenuItem label="Zauberstab" shortcut="W" onSelect={() => setActiveTool('magic-wand')} />
+                <MenuItem
+                  label="Alles auswählen"
+                  shortcut="Strg+A"
+                  disabled={!activeDoc}
+                  onSelect={closeAndRun(() =>
+                    activeDoc &&
+                    setSelection({
+                      shape: 'rect',
+                      x: 0,
+                      y: 0,
+                      width: activeDoc.width,
+                      height: activeDoc.height,
+                    })
+                  )}
+                />
+                <MenuItem
+                  label="Auswahl aufheben"
+                  shortcut="Strg+D"
+                  disabled={!activeDoc?.selection}
+                  onSelect={closeAndRun(clearSelection)}
+                />
+                <MenuItem
+                  label="Auswahl-Pixel löschen"
+                  shortcut="Entf"
+                  disabled={!activeDoc?.selection}
+                  onSelect={closeAndRun(deleteSelectionPixels)}
+                />
+                <MenuSeparator />
+                <MenuItem
+                  label="Auswahlrechteck"
+                  shortcut="M"
+                  onSelect={closeAndRun(() => setActiveTool('marquee-rect'))}
+                />
+                <MenuItem
+                  label="Lasso"
+                  shortcut="L"
+                  onSelect={closeAndRun(() => setActiveTool('lasso'))}
+                />
+                <MenuItem
+                  label="Zauberstab"
+                  shortcut="W"
+                  onSelect={closeAndRun(() => setActiveTool('magic-wand'))}
+                />
               </DropdownMenu.Content>
             </DropdownMenu.Portal>
           </DropdownMenu.Root>
 
           {/* Filter */}
-          <DropdownMenu.Root>
-            <DropdownMenu.Trigger className={triggerClass}>Filter</DropdownMenu.Trigger>
+          <DropdownMenu.Root {...menuProps('filter')}>
+            <DropdownMenu.Trigger
+              onMouseEnter={() => onTabMouseEnter('filter')}
+              className={triggerClass}
+            >
+              Filter
+            </DropdownMenu.Trigger>
             <DropdownMenu.Portal>
               <DropdownMenu.Content className={contentClass} sideOffset={4} align="start">
-                <MenuItem label="Live-Mischmodi (27 GLSL-Shader)" onSelect={() => setActiveRightTab('layers')} />
+                <MenuItem
+                  label="Live-Mischmodi (27 GLSL-Shader)"
+                  onSelect={closeAndRun(() => setActiveRightTab('layers'))}
+                />
               </DropdownMenu.Content>
             </DropdownMenu.Portal>
           </DropdownMenu.Root>
 
           {/* Ansicht */}
-          <DropdownMenu.Root>
-            <DropdownMenu.Trigger className={triggerClass}>Ansicht</DropdownMenu.Trigger>
+          <DropdownMenu.Root {...menuProps('view')}>
+            <DropdownMenu.Trigger
+              onMouseEnter={() => onTabMouseEnter('view')}
+              className={triggerClass}
+            >
+              Ansicht
+            </DropdownMenu.Trigger>
             <DropdownMenu.Portal>
               <DropdownMenu.Content className={contentClass} sideOffset={4} align="start">
-                <MenuItem label="Einzoomen" shortcut="Strg++" onSelect={() => zoomByFactor(1.25)} />
-                <MenuItem label="Auszoomen" shortcut="Strg+-" onSelect={() => zoomByFactor(0.8)} />
+                <MenuItem
+                  label="Einzoomen"
+                  shortcut="Strg++"
+                  onSelect={closeAndRun(() => zoomByFactor(1.25))}
+                />
+                <MenuItem
+                  label="Auszoomen"
+                  shortcut="Strg+-"
+                  onSelect={closeAndRun(() => zoomByFactor(0.8))}
+                />
                 <MenuItem
                   label="An Bildschirm anpassen"
                   shortcut="Strg+0"
-                  onSelect={() => activeDoc && fitToScreen(activeDoc.width, activeDoc.height)}
+                  onSelect={closeAndRun(() => activeDoc && fitToScreen(activeDoc.width, activeDoc.height))}
                 />
-                <MenuItem label="Tatsächliche Pixel (100%)" shortcut="Strg+1" onSelect={resetZoom100} />
+                <MenuItem
+                  label="Tatsächliche Pixel (100%)"
+                  shortcut="Strg+1"
+                  onSelect={closeAndRun(resetZoom100)}
+                />
                 <MenuSeparator />
-                <MenuItem label="Lineale" shortcut="Strg+R" checked={showRulers} onSelect={toggleRulers} />
-                <MenuItem label="Hilfslinien einblenden" checked={showGuides} onSelect={toggleGuides} />
-                <MenuItem label="An Hilfslinien ausrichten" checked={snapToGuides} onSelect={toggleSnapToGuides} />
-                <MenuItem label="Hilfslinien löschen" onSelect={clearGuides} />
-                <MenuItem label="Pixelraster" checked={showPixelGrid} onSelect={togglePixelGrid} />
+                <MenuItem
+                  label="Lineale"
+                  shortcut="Strg+R"
+                  checked={showRulers}
+                  onSelect={closeAndRun(toggleRulers)}
+                />
+                <MenuItem
+                  label="Hilfslinien einblenden"
+                  checked={showGuides}
+                  onSelect={closeAndRun(toggleGuides)}
+                />
+                <MenuItem
+                  label="An Hilfslinien ausrichten"
+                  checked={snapToGuides}
+                  onSelect={closeAndRun(toggleSnapToGuides)}
+                />
+                <MenuItem
+                  label="Hilfslinien löschen"
+                  onSelect={closeAndRun(clearGuides)}
+                />
+                <MenuItem
+                  label="Pixelraster"
+                  checked={showPixelGrid}
+                  onSelect={closeAndRun(togglePixelGrid)}
+                />
               </DropdownMenu.Content>
             </DropdownMenu.Portal>
           </DropdownMenu.Root>
 
           {/* Fenster */}
-          <DropdownMenu.Root>
-            <DropdownMenu.Trigger className={triggerClass}>Fenster</DropdownMenu.Trigger>
+          <DropdownMenu.Root {...menuProps('window')}>
+            <DropdownMenu.Trigger
+              onMouseEnter={() => onTabMouseEnter('window')}
+              className={triggerClass}
+            >
+              Fenster
+            </DropdownMenu.Trigger>
             <DropdownMenu.Portal>
               <DropdownMenu.Content className={contentClass} sideOffset={4} align="start">
-                <MenuItem label="Ebenen" onSelect={() => setActiveRightTab('layers')} />
-                <MenuItem label="Protokoll" onSelect={() => setActiveRightTab('history')} />
-                <MenuItem label="Eigenschaften" onSelect={() => setActiveRightTab('properties')} />
-                <MenuItem label="Farbe" onSelect={() => setActiveRightTab('color')} />
-                <MenuItem label="Info & Histogramm" onSelect={() => setActiveRightTab('info')} />
+                <MenuItem label="Ebenen" onSelect={closeAndRun(() => setActiveRightTab('layers'))} />
+                <MenuItem label="Protokoll" onSelect={closeAndRun(() => setActiveRightTab('history'))} />
+                <MenuItem
+                  label="Eigenschaften"
+                  onSelect={closeAndRun(() => setActiveRightTab('properties'))}
+                />
+                <MenuItem label="Farbe" onSelect={closeAndRun(() => setActiveRightTab('color'))} />
+                <MenuItem
+                  label="Info & Histogramm"
+                  onSelect={closeAndRun(() => setActiveRightTab('info'))}
+                />
                 <MenuSeparator />
                 <MenuItem
                   label="Rechtes Dock anzeigen"
                   checked={rightDockOpen}
-                  onSelect={() => setRightDockOpen(!rightDockOpen)}
+                  onSelect={closeAndRun(() => setRightDockOpen(!rightDockOpen))}
                 />
               </DropdownMenu.Content>
             </DropdownMenu.Portal>
           </DropdownMenu.Root>
 
           {/* Hilfe */}
-          <DropdownMenu.Root>
-            <DropdownMenu.Trigger className={triggerClass}>Hilfe</DropdownMenu.Trigger>
+          <DropdownMenu.Root {...menuProps('help')}>
+            <DropdownMenu.Trigger
+              onMouseEnter={() => onTabMouseEnter('help')}
+              className={triggerClass}
+            >
+              Hilfe
+            </DropdownMenu.Trigger>
             <DropdownMenu.Portal>
               <DropdownMenu.Content className={contentClass} sideOffset={4} align="start">
                 <MenuItem
                   label="Datenschutz & 100% Offline-Status"
-                  onSelect={() => setActiveModal('privacy')}
+                  onSelect={closeAndRun(() => setActiveModal('privacy'))}
                 />
               </DropdownMenu.Content>
             </DropdownMenu.Portal>
@@ -323,15 +563,41 @@ export const MenuBar: React.FC = () => {
         </nav>
       </div>
 
-      <button
-        type="button"
-        onClick={() => setActiveModal('privacy')}
-        className="flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium text-[#d4d4d8] hover:text-white bg-[#27272c] hover:bg-[#32323a] border border-[#34343c] rounded-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-        title="Datenschutz & Offline-Verifikation öffnen"
-      >
-        <ShieldCheck className="w-3.5 h-3.5 text-[#60a5fa]" />
-        <span>100% Lokal / DSGVO</span>
-      </button>
+      {/* Right actions: Undo / Redo Arrows + DSGVO */}
+      <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-0.5 pr-1.5 mr-0.5 border-r border-[#34343c]">
+          <button
+            type="button"
+            disabled={!historySnap.canUndo}
+            onClick={undo}
+            title="Rückgängig (Strg+Z)"
+            aria-label="Rückgängig"
+            className="p-1.5 rounded-sm text-[#d4d4d8] hover:text-white hover:bg-[#2a2a30] disabled:opacity-30 disabled:pointer-events-none cursor-pointer transition-colors"
+          >
+            <Undo2 className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            disabled={!historySnap.canRedo}
+            onClick={redo}
+            title="Wiederholen (Strg+Y / Strg+Shift+Z)"
+            aria-label="Wiederholen"
+            className="p-1.5 rounded-sm text-[#d4d4d8] hover:text-white hover:bg-[#2a2a30] disabled:opacity-30 disabled:pointer-events-none cursor-pointer transition-colors"
+          >
+            <Redo2 className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setActiveModal('privacy')}
+          className="flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium text-[#d4d4d8] hover:text-white bg-[#27272c] hover:bg-[#32323a] border border-[#34343c] rounded-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          title="Datenschutz & Offline-Verifikation öffnen"
+        >
+          <ShieldCheck className="w-3.5 h-3.5 text-[#60a5fa]" />
+          <span>100% Lokal / DSGVO</span>
+        </button>
+      </div>
     </header>
   );
 };

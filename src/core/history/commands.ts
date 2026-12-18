@@ -1,4 +1,5 @@
 import { sharedTextureManager } from '../engine/TextureManager';
+import { renderVectorLayerToSurface } from '../engine/vectorRenderer';
 import type { HistoryCommand, Layer, PixlDocument } from '../../types';
 import { compressRgbaRle, decompressRgbaRle } from './HistoryManager';
 
@@ -303,3 +304,57 @@ export class RasterStrokeCommand implements HistoryCommand {
     return (this.beforePacked?.byteLength ?? 0) + (this.afterPacked?.byteLength ?? 0);
   }
 }
+
+export class VectorObjectsCommand implements HistoryCommand {
+  readonly id = uid();
+  readonly label: string;
+  readonly toolId = 'vector';
+  readonly timestamp = Date.now();
+  private layerId: string;
+  private beforeObjects: Layer['vectorObjects'];
+  private afterObjects: Layer['vectorObjects'];
+  private beforeSelectedId: string | null;
+  private afterSelectedId: string | null;
+  private mutateDoc: DocMutator;
+
+  constructor(
+    mutateDoc: DocMutator,
+    layerId: string,
+    label: string,
+    beforeObjects: Layer['vectorObjects'],
+    afterObjects: Layer['vectorObjects'],
+    beforeSelectedId: string | null,
+    afterSelectedId: string | null
+  ) {
+    this.mutateDoc = mutateDoc;
+    this.layerId = layerId;
+    this.label = label;
+    this.beforeObjects = structuredClone(beforeObjects ?? []);
+    this.afterObjects = structuredClone(afterObjects ?? []);
+    this.beforeSelectedId = beforeSelectedId;
+    this.afterSelectedId = afterSelectedId;
+  }
+
+  execute(): void {
+    this.apply(this.afterObjects, this.afterSelectedId);
+  }
+
+  undo(): void {
+    this.apply(this.beforeObjects, this.beforeSelectedId);
+  }
+
+  private apply(objs: Layer['vectorObjects'], selectedId: string | null): void {
+    this.mutateDoc((doc) => {
+      const layer = doc.layers.find((l) => l.id === this.layerId);
+      if (!layer) return;
+      layer.vectorObjects = structuredClone(objs ?? []);
+      renderVectorLayerToSurface(layer, doc.width, doc.height);
+      layer.thumbnailDataUrl = sharedTextureManager.generateLayerThumbnail(layer.id);
+      layer.pixelRevision += 1;
+      doc.selectedVectorObjectId = selectedId;
+      doc.dirty = true;
+      doc.updatedAt = Date.now();
+    });
+  }
+}
+

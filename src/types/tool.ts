@@ -39,6 +39,9 @@ export interface BrushSettings {
   pressureOpacity: boolean;
 }
 
+export type VectorShapeKind = 'rect' | 'ellipse' | 'polygon';
+export type GradientKind = 'linear' | 'radial';
+
 export interface ViewportTransform {
   panX: number; // screen px offset of document center
   panY: number;

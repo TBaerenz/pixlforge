@@ -276,8 +276,9 @@ export class WebGLCompositor {
       gl.viewport(0, 0, doc.width, doc.height);
 
       // Build layer transform matrix in normalized [0..1] -> NDC [-1..1]
+      // FBO coordinates have doc y=0 at texCoord.y=0 (NDC y=-1), so +y shifts +NDC
       const tx = (layer.transform.x / doc.width) * 2;
-      const ty = (-layer.transform.y / doc.height) * 2;
+      const ty = (layer.transform.y / doc.height) * 2;
       const layerMat = Matrix2D.translation(tx, ty).multiply(ndcFull);
 
       gl.uniformMatrix3fv(uMatrixLoc, false, layerMat.m);
@@ -327,11 +328,12 @@ export class WebGLCompositor {
     const leftPx = centerX - scaledW * 0.5;
     const topPx = centerY - scaledH * 0.5;
 
-    // Map unit quad [0..1] -> CSS pixels -> WebGL NDC [-1..1] (Y-up)
+    // Map unit quad [0..1] (where v_texCoord.y=0 is doc top) -> CSS pixels -> WebGL NDC (Y-up)
+    // Quad y=0 maps to topPx (NDC +1 side), quad y=1 maps to topPx+scaledH (NDC -1 side)
     const sxNdc = (scaledW / cssW) * 2;
-    const syNdc = (scaledH / cssH) * 2;
+    const syNdc = -(scaledH / cssH) * 2;
     const txNdc = (leftPx / cssW) * 2 - 1;
-    const tyNdc = 1 - ((topPx + scaledH) / cssH) * 2;
+    const tyNdc = 1 - (topPx / cssH) * 2;
 
     const viewportMatrix = new Matrix2D([
       sxNdc, 0, 0,
@@ -396,8 +398,8 @@ export class WebGLCompositor {
     if (gl && fbo) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, fbo.framebuffer);
       const buf = new Uint8Array(4);
-      // FBO origin is bottom-left in OpenGL
-      gl.readPixels(ix, doc.height - 1 - iy, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+      // FBO row 0 holds document top (y=0)
+      gl.readPixels(ix, iy, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, buf);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       return [buf[0]!, buf[1]!, buf[2]!, buf[3]!];
     }

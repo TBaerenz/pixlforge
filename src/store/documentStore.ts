@@ -7,6 +7,8 @@ import type {
   Layer,
   LayerType,
   PixlDocument,
+  SelectionState,
+  VectorObject,
 } from '../types';
 import { HistoryManager, type HistorySnapshot } from '../core/history/HistoryManager';
 import {
@@ -15,9 +17,12 @@ import {
   RasterStrokeCommand,
   ReorderLayerCommand,
   UpdateLayerCommand,
+  VectorObjectsCommand,
   type DocMutator,
 } from '../core/history/commands';
-import { seedStarterLayers, sharedTextureManager } from '../core/engine/TextureManager';
+import { sharedTextureManager } from '../core/engine/TextureManager';
+import { renderVectorLayerToSurface } from '../core/engine/vectorRenderer';
+import { parsePxfFile, serializeDocumentToPxfBlob } from '../core/io/pxfFormat';
 
 function createId(): string {
   return crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
@@ -52,6 +57,7 @@ function makeLayer(name: string, type: LayerType = 'raster', overrides: Partial<
     expanded: type === 'group' ? true : undefined,
     mask: null,
     styles: {},
+    vectorObjects: type === 'vector' || type === 'text' || type === 'shape' ? [] : undefined,
     pixelRevision: 1,
     ...overrides,
   };
@@ -60,12 +66,61 @@ function makeLayer(name: string, type: LayerType = 'raster', overrides: Partial<
 function createInitialDocument(): PixlDocument {
   const width = 1280;
   const height = 800;
-  const bgLayer = makeLayer('Hintergrund', 'raster');
-  const artLayer = makeLayer('Komposition 1', 'raster');
 
-  seedStarterLayers(width, height, bgLayer.id, artLayer.id);
+  const bgLayer = makeLayer('Hintergrund', 'raster');
+  const bgSurface = sharedTextureManager.ensureSurface(bgLayer.id, width, height);
+  const bgGrad = bgSurface.ctx.createLinearGradient(0, 0, width, height);
+  bgGrad.addColorStop(0, '#18181d');
+  bgGrad.addColorStop(0.55, '#20222c');
+  bgGrad.addColorStop(1, '#121318');
+  bgSurface.ctx.fillStyle = bgGrad;
+  bgSurface.ctx.fillRect(0, 0, width, height);
+  sharedTextureManager.markDirty(bgLayer.id);
   bgLayer.thumbnailDataUrl = sharedTextureManager.generateLayerThumbnail(bgLayer.id);
-  artLayer.thumbnailDataUrl = sharedTextureManager.generateLayerThumbnail(artLayer.id);
+
+  // Vector layer with clickable starter vector objects
+  const vectorLayer = makeLayer('Vektor-Objekte', 'vector', {
+    vectorObjects: [
+      {
+        id: createId(),
+        name: 'Studio-Ellipse',
+        kind: 'ellipse',
+        x: 420,
+        y: 190,
+        width: 380,
+        height: 380,
+        rotationDeg: 0,
+        fill: '#3B82F6',
+        stroke: '#93C5FD',
+        strokeWidth: 3,
+        opacity: 0.92,
+        cornerRadius: 0,
+      },
+      {
+        id: createId(),
+        name: 'Akzent-Kachel',
+        kind: 'rect',
+        x: 680,
+        y: 260,
+        width: 240,
+        height: 180,
+        rotationDeg: 0,
+        fill: '#EC4899',
+        stroke: '#FBCFE8',
+        strokeWidth: 2,
+        opacity: 0.85,
+        cornerRadius: 24,
+      },
+    ],
+  });
+  renderVectorLayerToSurface(vectorLayer, width, height);
+  vectorLayer.thumbnailDataUrl = sharedTextureManager.generateLayerThumbnail(vectorLayer.id);
+
+  // Top raster painting layer
+  const paintLayer = makeLayer('Malebene 1', 'raster');
+  sharedTextureManager.ensureSurface(paintLayer.id, width, height);
+  sharedTextureManager.markDirty(paintLayer.id);
+  paintLayer.thumbnailDataUrl = sharedTextureManager.generateLayerThumbnail(paintLayer.id);
 
   return {
     id: createId(),
@@ -76,9 +131,10 @@ function createInitialDocument(): PixlDocument {
     bitDepth: 8,
     colorProfile: 'sRGB',
     backgroundColor: null,
-    layers: [bgLayer, artLayer],
-    activeLayerId: artLayer.id,
-    selectedLayerIds: [artLayer.id],
+    layers: [bgLayer, vectorLayer, paintLayer],
+    activeLayerId: paintLayer.id,
+    selectedLayerIds: [paintLayer.id],
+    selectedVectorObjectId: null,
     guides: [],
     selection: null,
     dirty: false,
@@ -119,12 +175,14 @@ interface DocumentStoreState {
   bumpRenderNonce: () => void;
 
   createDocument: (opts: CreateDocumentOptions) => void;
-  openImageAsDocument: (file: File) => Promise<void>;
+  openAnyFileAsDocument: (file: File) => Promise<void>;
+  exportActiveAsPxf: () => Promise<void>;
   setActiveDocument: (docId: string) => void;
   closeDocument: (docId: string) => void;
 
   setActiveLayer: (layerId: string) => void;
-  addRasterLayer: (name?: string) => void;
+  addRasterLayer: (name?: string) => string | null;
+  addVectorLayer: (name?: string) => string | null;
   addGroupLayer: (name?: string) => void;
   duplicateActiveLayer: () => void;
   deleteActiveLayer: () => void;
@@ -137,6 +195,23 @@ interface DocumentStoreState {
   moveLayerOrder: (layerId: string, direction: 'up' | 'down') => void;
   moveLayerPosition: (layerId: string, dx: number, dy: number, recordHistory?: boolean) => void;
   commitRasterStroke: (layerId: string, label: string, toolId: string, before: ImageData, after: ImageData) => void;
+
+  selectVectorObject: (layerId: string | null, objectId: string | null) => void;
+  addVectorObject: (layerId: string, obj: VectorObject, label?: string) => void;
+  updateVectorObjectLive: (layerId: string, objectId: string, patch: Partial<VectorObject>) => void;
+  commitVectorObjectsChange: (
+    layerId: string,
+    label: string,
+    beforeObjects: VectorObject[],
+    beforeSelectedId: string | null
+  ) => void;
+  deleteSelectedVectorObject: () => void;
+
+  setSelection: (selection: SelectionState | null) => void;
+  clearSelection: () => void;
+  deleteSelectionPixels: () => void;
+  cropDocument: (x: number, y: number, width: number, height: number) => void;
+
   addGuide: (axis: Guide['axis'], position: number) => void;
   clearGuides: () => void;
 
@@ -190,7 +265,7 @@ export const useDocumentStore = create<DocumentStoreState>()(
       },
 
       createDocument: (opts) => {
-        const layer = makeLayer('Ebene 1', 'raster');
+        const layer = makeLayer('Malebene 1', 'raster');
         const surface = sharedTextureManager.ensureSurface(layer.id, opts.width, opts.height);
         if (opts.backgroundColor) {
           surface.ctx.fillStyle = opts.backgroundColor;
@@ -211,6 +286,7 @@ export const useDocumentStore = create<DocumentStoreState>()(
           layers: [layer],
           activeLayerId: layer.id,
           selectedLayerIds: [layer.id],
+          selectedVectorObjectId: null,
           guides: [],
           selection: null,
           dirty: false,
@@ -226,7 +302,19 @@ export const useDocumentStore = create<DocumentStoreState>()(
         });
       },
 
-      openImageAsDocument: async (file) => {
+      openAnyFileAsDocument: async (file) => {
+        if (file.name.toLowerCase().endsWith('.pxf')) {
+          const restored = await parsePxfFile(file);
+          getOrCreateHistory(restored.id);
+          set((state) => {
+            state.documents.push(restored);
+            state.activeDocumentId = restored.id;
+            state.historyRevision += 1;
+            state.renderNonce += 1;
+          });
+          return;
+        }
+
         const bitmap = await createImageBitmap(file);
         try {
           const layer = makeLayer(file.name.replace(/\.[^.]+$/, '') || 'Bild', 'raster');
@@ -247,6 +335,7 @@ export const useDocumentStore = create<DocumentStoreState>()(
             layers: [layer],
             activeLayerId: layer.id,
             selectedLayerIds: [layer.id],
+            selectedVectorObjectId: null,
             guides: [],
             selection: null,
             dirty: false,
@@ -263,6 +352,23 @@ export const useDocumentStore = create<DocumentStoreState>()(
         } finally {
           bitmap.close();
         }
+      },
+
+      exportActiveAsPxf: async () => {
+        const doc = get().getActiveDocument();
+        if (!doc) return;
+        const blob = await serializeDocumentToPxfBlob(doc);
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        const base = doc.name.replace(/\.[^.]+$/, '');
+        a.download = `${base}.pxf`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        set((state) => {
+          const d = state.documents.find((x) => x.id === doc.id);
+          if (d) d.dirty = false;
+        });
       },
 
       setActiveDocument: (docId) => {
@@ -310,26 +416,52 @@ export const useDocumentStore = create<DocumentStoreState>()(
           if (doc && doc.layers.some((l) => l.id === layerId)) {
             doc.activeLayerId = layerId;
             doc.selectedLayerIds = [layerId];
+            const l = doc.layers.find((x) => x.id === layerId);
+            if (!l || (l.type !== 'vector' && l.type !== 'text' && l.type !== 'shape')) {
+              doc.selectedVectorObjectId = null;
+            }
           }
         });
       },
 
       addRasterLayer: (name) => {
         const doc = get().getActiveDocument();
-        if (!doc) return;
+        if (!doc) return null;
         const idx = doc.layers.findIndex((l) => l.id === doc.activeLayerId);
         const insertIndex = idx === -1 ? doc.layers.length : idx + 1;
-        const layer = makeLayer(name ?? `Ebene ${doc.layers.length + 1}`, 'raster');
+        const layer = makeLayer(name ?? `Malebene ${doc.layers.length + 1}`, 'raster');
         const emptyImg = new ImageData(doc.width, doc.height);
         const cmd = new AddLayerCommand(
           createDocMutator(doc.id),
           layer,
           insertIndex,
           emptyImg,
-          `Neue Ebene: ${layer.name}`
+          `Neue Malebene: ${layer.name}`
         );
         getOrCreateHistory(doc.id).execute(cmd);
         syncHistory();
+        return layer.id;
+      },
+
+      addVectorLayer: (name) => {
+        const doc = get().getActiveDocument();
+        if (!doc) return null;
+        const idx = doc.layers.findIndex((l) => l.id === doc.activeLayerId);
+        const insertIndex = idx === -1 ? doc.layers.length : idx + 1;
+        const layer = makeLayer(name ?? `Vektorebene ${doc.layers.length + 1}`, 'vector', {
+          vectorObjects: [],
+        });
+        const emptyImg = new ImageData(doc.width, doc.height);
+        const cmd = new AddLayerCommand(
+          createDocMutator(doc.id),
+          layer,
+          insertIndex,
+          emptyImg,
+          `Neue Vektorebene: ${layer.name}`
+        );
+        getOrCreateHistory(doc.id).execute(cmd);
+        syncHistory();
+        return layer.id;
       },
 
       addGroupLayer: (name) => {
@@ -360,6 +492,9 @@ export const useDocumentStore = create<DocumentStoreState>()(
           fillOpacity: src.fillOpacity,
           blendMode: src.blendMode,
           transform: { ...src.transform },
+          vectorObjects: src.vectorObjects
+            ? src.vectorObjects.map((o) => ({ ...structuredClone(o), id: createId() }))
+            : undefined,
         });
         const img = sharedTextureManager.cloneSurfaceData(src.id);
         const cmd = new AddLayerCommand(
@@ -530,6 +665,245 @@ export const useDocumentStore = create<DocumentStoreState>()(
         const cmd = new RasterStrokeCommand(createDocMutator(doc.id), layerId, label, toolId, before, after);
         getOrCreateHistory(doc.id).execute(cmd);
         syncHistory();
+      },
+
+      selectVectorObject: (layerId, objectId) => {
+        set((state) => {
+          const doc = state.documents.find((d) => d.id === state.activeDocumentId);
+          if (!doc) return;
+          if (layerId && doc.layers.some((l) => l.id === layerId)) {
+            doc.activeLayerId = layerId;
+            doc.selectedLayerIds = [layerId];
+          }
+          doc.selectedVectorObjectId = objectId;
+        });
+      },
+
+      addVectorObject: (layerId, obj, label) => {
+        const doc = get().getActiveDocument();
+        const layer = doc?.layers.find((l) => l.id === layerId);
+        if (!doc || !layer) return;
+        const beforeObjs = structuredClone(layer.vectorObjects ?? []);
+        const afterObjs = [...beforeObjs, structuredClone(obj)];
+
+        set((state) => {
+          const d = state.documents.find((x) => x.id === doc.id);
+          const l = d?.layers.find((x) => x.id === layerId);
+          if (d && l) {
+            l.vectorObjects = afterObjs;
+            renderVectorLayerToSurface(l, d.width, d.height);
+            l.thumbnailDataUrl = sharedTextureManager.generateLayerThumbnail(l.id);
+            d.selectedVectorObjectId = obj.id;
+          }
+        });
+
+        const freshDoc = get().getActiveDocument();
+        const freshLayer = freshDoc?.layers.find((l) => l.id === layerId);
+        if (!freshLayer) return;
+
+        const cmd = new VectorObjectsCommand(
+          createDocMutator(doc.id),
+          layerId,
+          label ?? `Vektor: ${obj.name}`,
+          beforeObjs,
+          freshLayer.vectorObjects ?? [],
+          doc.selectedVectorObjectId,
+          obj.id
+        );
+        getOrCreateHistory(doc.id).execute(cmd);
+        syncHistory();
+      },
+
+      updateVectorObjectLive: (layerId, objectId, patch) => {
+        set((state) => {
+          const doc = state.documents.find((d) => d.id === state.activeDocumentId);
+          const layer = doc?.layers.find((l) => l.id === layerId);
+          const obj = layer?.vectorObjects?.find((o) => o.id === objectId);
+          if (!doc || !layer || !obj) return;
+          Object.assign(obj, patch);
+          renderVectorLayerToSurface(layer, doc.width, doc.height);
+          layer.thumbnailDataUrl = sharedTextureManager.generateLayerThumbnail(layer.id);
+          doc.dirty = true;
+          state.renderNonce += 1;
+        });
+      },
+
+      commitVectorObjectsChange: (layerId, label, beforeObjects, beforeSelectedId) => {
+        const doc = get().getActiveDocument();
+        const layer = doc?.layers.find((l) => l.id === layerId);
+        if (!doc || !layer) return;
+        const cmd = new VectorObjectsCommand(
+          createDocMutator(doc.id),
+          layerId,
+          label,
+          beforeObjects,
+          layer.vectorObjects ?? [],
+          beforeSelectedId,
+          doc.selectedVectorObjectId
+        );
+        getOrCreateHistory(doc.id).execute(cmd);
+        syncHistory();
+      },
+
+      deleteSelectedVectorObject: () => {
+        const doc = get().getActiveDocument();
+        if (!doc || !doc.activeLayerId || !doc.selectedVectorObjectId) return;
+        const layer = doc.layers.find((l) => l.id === doc.activeLayerId);
+        if (!layer || !layer.vectorObjects) return;
+        const beforeObjs = structuredClone(layer.vectorObjects);
+        const afterObjs = beforeObjs.filter((o) => o.id !== doc.selectedVectorObjectId);
+        if (afterObjs.length === beforeObjs.length) return;
+
+        set((state) => {
+          const d = state.documents.find((x) => x.id === doc.id);
+          const l = d?.layers.find((x) => x.id === layer.id);
+          if (d && l) {
+            l.vectorObjects = afterObjs;
+            renderVectorLayerToSurface(l, d.width, d.height);
+            l.thumbnailDataUrl = sharedTextureManager.generateLayerThumbnail(l.id);
+            d.selectedVectorObjectId = null;
+          }
+        });
+
+        const cmd = new VectorObjectsCommand(
+          createDocMutator(doc.id),
+          layer.id,
+          'Vektorobjekt löschen',
+          beforeObjs,
+          afterObjs,
+          doc.selectedVectorObjectId,
+          null
+        );
+        getOrCreateHistory(doc.id).execute(cmd);
+        syncHistory();
+      },
+
+      setSelection: (selection) => {
+        set((state) => {
+          const doc = state.documents.find((d) => d.id === state.activeDocumentId);
+          if (doc) doc.selection = selection;
+        });
+      },
+
+      clearSelection: () => {
+        set((state) => {
+          const doc = state.documents.find((d) => d.id === state.activeDocumentId);
+          if (doc) doc.selection = null;
+        });
+      },
+
+      deleteSelectionPixels: () => {
+        const doc = get().getActiveDocument();
+        if (!doc || !doc.activeLayerId || !doc.selection) return;
+        const layer = doc.layers.find((l) => l.id === doc.activeLayerId);
+        if (!layer || layer.type !== 'raster' || layer.locked.all || layer.locked.imagePixels) return;
+
+        const surface = sharedTextureManager.getSurface(layer.id);
+        if (!surface) return;
+        const before = sharedTextureManager.cloneSurfaceData(layer.id);
+        if (!before) return;
+
+        const sel = doc.selection;
+        const ctx = surface.ctx;
+        ctx.save();
+        if (sel.shape === 'mask' && sel.maskData && sel.maskWidth && sel.maskHeight) {
+          const img = ctx.getImageData(0, 0, doc.width, doc.height);
+          for (let i = 0; i < sel.maskData.length; i++) {
+            if ((sel.maskData[i] ?? 0) > 127) {
+              img.data[i * 4 + 3] = 0;
+            }
+          }
+          ctx.putImageData(img, 0, 0);
+        } else {
+          ctx.beginPath();
+          if (sel.shape === 'rect') {
+            ctx.rect(sel.x, sel.y, sel.width, sel.height);
+          } else if (sel.shape === 'ellipse') {
+            ctx.ellipse(
+              sel.x + sel.width * 0.5,
+              sel.y + sel.height * 0.5,
+              Math.max(1, sel.width * 0.5),
+              Math.max(1, sel.height * 0.5),
+              0,
+              0,
+              Math.PI * 2
+            );
+          } else if (sel.shape === 'polygon' && sel.points && sel.points.length >= 3) {
+            ctx.moveTo(sel.points[0]!.x, sel.points[0]!.y);
+            for (let i = 1; i < sel.points.length; i++) {
+              ctx.lineTo(sel.points[i]!.x, sel.points[i]!.y);
+            }
+            ctx.closePath();
+          }
+          ctx.clip();
+          ctx.clearRect(0, 0, doc.width, doc.height);
+        }
+        ctx.restore();
+        sharedTextureManager.markDirty(layer.id);
+        const after = sharedTextureManager.cloneSurfaceData(layer.id);
+        if (after) {
+          get().commitRasterStroke(layer.id, 'Auswahl löschen', 'selection', before, after);
+        }
+      },
+
+      cropDocument: (x, y, width, height) => {
+        const doc = get().getActiveDocument();
+        if (!doc) return;
+        const cx = Math.max(0, Math.round(x));
+        const cy = Math.max(0, Math.round(y));
+        const cw = Math.max(1, Math.round(width));
+        const ch = Math.max(1, Math.round(height));
+
+        for (const layer of doc.layers) {
+          if (layer.type === 'raster') {
+            const oldSurf = sharedTextureManager.getSurface(layer.id);
+            if (!oldSurf) continue;
+            const temp = document.createElement('canvas');
+            temp.width = cw;
+            temp.height = ch;
+            const tctx = temp.getContext('2d');
+            if (tctx) {
+              tctx.drawImage(oldSurf.canvas, -cx + layer.transform.x, -cy + layer.transform.y);
+            }
+            const nextSurf = sharedTextureManager.ensureSurface(layer.id, cw, ch);
+            nextSurf.ctx.clearRect(0, 0, cw, ch);
+            nextSurf.ctx.drawImage(temp, 0, 0);
+            sharedTextureManager.markDirty(layer.id);
+          }
+        }
+
+        set((state) => {
+          const d = state.documents.find((item) => item.id === doc.id);
+          if (!d) return;
+          d.width = cw;
+          d.height = ch;
+          d.selection = null;
+          for (const layer of d.layers) {
+            if (layer.type === 'raster') {
+              layer.transform.x = 0;
+              layer.transform.y = 0;
+            } else if ((layer.type === 'vector' || layer.type === 'text' || layer.type === 'shape') && layer.vectorObjects) {
+              for (const obj of layer.vectorObjects) {
+                obj.x -= cx;
+                obj.y -= cy;
+                if (obj.points) {
+                  for (const pt of obj.points) {
+                    pt.x -= cx;
+                    pt.y -= cy;
+                    if (pt.inX !== undefined) pt.inX -= cx;
+                    if (pt.inY !== undefined) pt.inY -= cy;
+                    if (pt.outX !== undefined) pt.outX -= cx;
+                    if (pt.outY !== undefined) pt.outY -= cy;
+                  }
+                }
+              }
+              renderVectorLayerToSurface(layer, cw, ch);
+            }
+            layer.thumbnailDataUrl = sharedTextureManager.generateLayerThumbnail(layer.id);
+          }
+          d.dirty = true;
+          state.renderNonce += 1;
+        });
       },
 
       addGuide: (axis, position) => {

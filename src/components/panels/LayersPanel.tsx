@@ -8,7 +8,8 @@ import {
   EyeOff,
   FolderPlus,
   Lock,
-  Plus,
+  Paintbrush,
+  PenTool,
   Search,
   Trash2,
 } from 'lucide-react';
@@ -24,7 +25,9 @@ export const LayersPanel: React.FC = () => {
     s.documents.find((d) => d.id === s.activeDocumentId)
   );
   const setActiveLayer = useDocumentStore((s) => s.setActiveLayer);
+  const selectVectorObject = useDocumentStore((s) => s.selectVectorObject);
   const addRasterLayer = useDocumentStore((s) => s.addRasterLayer);
+  const addVectorLayer = useDocumentStore((s) => s.addVectorLayer);
   const addGroupLayer = useDocumentStore((s) => s.addGroupLayer);
   const duplicateActiveLayer = useDocumentStore((s) => s.duplicateActiveLayer);
   const deleteActiveLayer = useDocumentStore((s) => s.deleteActiveLayer);
@@ -155,79 +158,116 @@ export const LayersPanel: React.FC = () => {
       <div className="flex-1 overflow-y-auto divide-y divide-[#2a2a30]">
         {displayLayers.map((layer) => {
           const isSelected = layer.id === activeDoc.activeLayerId;
+          const isVector = layer.type === 'vector' || layer.type === 'shape' || layer.type === 'text';
+          const vecObjects = layer.vectorObjects ?? [];
+
           return (
-            <div
-              key={layer.id}
-              onClick={() => setActiveLayer(layer.id)}
-              onDoubleClick={() => {
-                setEditingId(layer.id);
-                setDraftName(layer.name);
-              }}
-              className={`flex items-center gap-2 px-2 py-1.5 cursor-pointer transition-colors ${
-                isSelected
-                  ? 'bg-[#3b82f6]/20 text-white'
-                  : 'hover:bg-[#2a2a30] text-[#d4d4d8]'
-              }`}
-            >
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  toggleLayerVisibility(layer.id);
+            <div key={layer.id}>
+              <div
+                onClick={() => setActiveLayer(layer.id)}
+                onDoubleClick={() => {
+                  setEditingId(layer.id);
+                  setDraftName(layer.name);
                 }}
-                aria-label={layer.visible ? 'Ebene ausblenden' : 'Ebene einblenden'}
-                className="p-1 text-[#a1a1aa] hover:text-white cursor-pointer shrink-0"
+                className={`flex items-center gap-2 px-2 py-1.5 cursor-pointer transition-colors ${
+                  isSelected
+                    ? 'bg-[#3b82f6]/20 text-white'
+                    : 'hover:bg-[#2a2a30] text-[#d4d4d8]'
+                }`}
               >
-                {layer.visible ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5 opacity-45" />}
-              </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    toggleLayerVisibility(layer.id);
+                  }}
+                  aria-label={layer.visible ? 'Ebene ausblenden' : 'Ebene einblenden'}
+                  className="p-1 text-[#a1a1aa] hover:text-white cursor-pointer shrink-0"
+                >
+                  {layer.visible ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5 opacity-45" />}
+                </button>
 
-              <div className="w-8 h-8 rounded-[2px] border border-[#464652] pf-checkerboard-sm overflow-hidden flex items-center justify-center shrink-0">
-                {layer.thumbnailDataUrl ? (
-                  <img
-                    src={layer.thumbnailDataUrl}
-                    alt={layer.name}
-                    className="w-full h-full object-contain"
-                  />
-                ) : (
-                  <span className="text-[9px] font-mono-tabular text-[#71717a]">
-                    {layer.type === 'group' ? 'GRP' : 'PX'}
-                  </span>
-                )}
+                <div className="w-8 h-8 rounded-[2px] border border-[#464652] pf-checkerboard-sm overflow-hidden flex items-center justify-center shrink-0">
+                  {layer.thumbnailDataUrl ? (
+                    <img
+                      src={layer.thumbnailDataUrl}
+                      alt={layer.name}
+                      className="w-full h-full object-contain"
+                    />
+                  ) : (
+                    <span className="text-[9px] font-mono-tabular text-[#71717a]">
+                      {layer.type === 'group' ? 'GRP' : isVector ? 'VEC' : 'PX'}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex-1 min-w-0">
+                  {editingId === layer.id ? (
+                    <input
+                      autoFocus
+                      value={draftName}
+                      onChange={(e) => setDraftName(e.target.value)}
+                      onBlur={() => commitRename(layer.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') commitRename(layer.id);
+                        if (e.key === 'Escape') setEditingId(null);
+                      }}
+                      onClick={(e) => e.stopPropagation()}
+                      className="w-full bg-[#141416] border border-[#3b82f6] rounded-sm px-1.5 py-0.5 text-[11px] text-white outline-none"
+                    />
+                  ) : (
+                    <>
+                      <div className="text-[11px] font-medium truncate flex items-center gap-1.5">
+                        {isVector ? (
+                          <PenTool className="w-3 h-3 text-[#60a5fa] shrink-0" />
+                        ) : layer.type === 'raster' ? (
+                          <Paintbrush className="w-3 h-3 text-[#a1a1aa] shrink-0" />
+                        ) : null}
+                        <span className="truncate">{layer.name}</span>
+                      </div>
+                      <div className="text-[10px] text-[#71717a] flex items-center gap-1.5 font-mono-tabular">
+                        <span>{isVector ? `Vektor (${vecObjects.length})` : layer.type === 'group' ? 'Gruppe' : 'Malebene'}</span>
+                        <span>·</span>
+                        <span>{layer.blendMode}</span>
+                        <span>·</span>
+                        <span>{Math.round(layer.opacity * 100)}%</span>
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                {layer.locked.all && <Lock className="w-3 h-3 text-[#71717a] shrink-0" />}
               </div>
 
-              <div className="flex-1 min-w-0">
-                {editingId === layer.id ? (
-                  <input
-                    autoFocus
-                    value={draftName}
-                    onChange={(e) => setDraftName(e.target.value)}
-                    onBlur={() => commitRename(layer.id)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') commitRename(layer.id);
-                      if (e.key === 'Escape') setEditingId(null);
-                    }}
-                    onClick={(e) => e.stopPropagation()}
-                    className="w-full bg-[#141416] border border-[#3b82f6] rounded-sm px-1.5 py-0.5 text-[11px] text-white outline-none"
-                  />
-                ) : (
-                  <>
-                    <div className="text-[11px] font-medium truncate">{layer.name}</div>
-                    <div className="text-[10px] text-[#71717a] flex items-center gap-1.5 font-mono-tabular">
-                      <span>{layer.blendMode}</span>
-                      <span>·</span>
-                      <span>{Math.round(layer.opacity * 100)}%</span>
-                    </div>
-                  </>
-                )}
-              </div>
-
-              {layer.locked.all && <Lock className="w-3 h-3 text-[#71717a] shrink-0" />}
+              {/* Clickable Vector Objects inside Vector Layer */}
+              {isVector && vecObjects.length > 0 && (
+                <div className="bg-[#19191d] pl-10 pr-2 py-1 space-y-0.5 border-t border-[#26262c]">
+                  {[...vecObjects].reverse().map((obj) => {
+                    const isObjSelected = activeDoc.selectedVectorObjectId === obj.id;
+                    return (
+                      <button
+                        key={obj.id}
+                        type="button"
+                        onClick={() => selectVectorObject(layer.id, obj.id)}
+                        className={`w-full text-left px-2 py-0.5 rounded-sm text-[10px] flex items-center justify-between cursor-pointer transition-colors ${
+                          isObjSelected
+                            ? 'bg-[#3b82f6]/25 text-white font-medium'
+                            : 'text-[#a1a1aa] hover:text-white hover:bg-[#27272c]'
+                        }`}
+                      >
+                        <span className="truncate">{obj.name}</span>
+                        <span className="font-mono-tabular text-[9px] text-[#71717a]">{obj.kind}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           );
         })}
       </div>
 
-      {/* Bottom Layer Actions */}
+      {/* Bottom Layer Actions: Raster (Malebene) & Vector (Vektorebene) */}
       <div className="h-8 bg-[#1b1b1f] border-t border-[#34343c] px-2 flex items-center justify-between shrink-0">
         <div className="flex items-center gap-1">
           <button
@@ -269,11 +309,23 @@ export const LayersPanel: React.FC = () => {
           </button>
           <button
             type="button"
-            onClick={() => addRasterLayer()}
-            title="Neue Ebene"
+            onClick={() => {
+              addVectorLayer();
+            }}
+            title="Neue Vektorebene"
+            className="p-1 text-[#60a5fa] hover:text-white hover:bg-[#2a2a30] rounded-sm cursor-pointer"
+          >
+            <PenTool className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              addRasterLayer();
+            }}
+            title="Neue Malebene (Raster)"
             className="p-1 text-[#a1a1aa] hover:text-white hover:bg-[#2a2a30] rounded-sm cursor-pointer"
           >
-            <Plus className="w-3.5 h-3.5" />
+            <Paintbrush className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"

@@ -1,6 +1,12 @@
 import { create } from 'zustand';
 import { immer } from 'zustand/middleware/immer';
-import type { BrushSettings, RGBAColor, ToolId } from '../types';
+import type {
+  BrushSettings,
+  GradientKind,
+  RGBAColor,
+  ToolId,
+  VectorShapeKind,
+} from '../types';
 
 interface ToolState {
   activeTool: ToolId;
@@ -10,6 +16,15 @@ interface ToolState {
   brush: BrushSettings;
   moveAutoSelect: boolean;
   moveShowTransformControls: boolean;
+  tolerance: number; // for Magic Wand & Flood Fill
+  shapeKind: VectorShapeKind;
+  shapeStrokeWidth: number;
+  shapeCornerRadius: number;
+  gradientKind: GradientKind;
+  textFontFamily: string;
+  textFontSize: number;
+  availableFonts: string[];
+  cloneSource: { x: number; y: number } | null;
 
   setActiveTool: (tool: ToolId) => void;
   setForegroundColor: (color: RGBAColor) => void;
@@ -20,6 +35,15 @@ interface ToolState {
   updateBrush: (patch: Partial<BrushSettings>) => void;
   setMoveAutoSelect: (v: boolean) => void;
   setMoveShowTransformControls: (v: boolean) => void;
+  setTolerance: (v: number) => void;
+  setShapeKind: (kind: VectorShapeKind) => void;
+  setShapeStrokeWidth: (w: number) => void;
+  setShapeCornerRadius: (r: number) => void;
+  setGradientKind: (k: GradientKind) => void;
+  setTextFontFamily: (font: string) => void;
+  setTextFontSize: (size: number) => void;
+  addAvailableFont: (font: string) => void;
+  setCloneSource: (pt: { x: number; y: number } | null) => void;
 }
 
 export const useToolStore = create<ToolState>()(
@@ -39,7 +63,16 @@ export const useToolStore = create<ToolState>()(
       pressureOpacity: false,
     },
     moveAutoSelect: true,
-    moveShowTransformControls: false,
+    moveShowTransformControls: true,
+    tolerance: 32,
+    shapeKind: 'rect',
+    shapeStrokeWidth: 2,
+    shapeCornerRadius: 12,
+    gradientKind: 'linear',
+    textFontFamily: 'Inter',
+    textFontSize: 48,
+    availableFonts: ['Inter', 'JetBrains Mono'],
+    cloneSource: null,
 
     setActiveTool: (tool) =>
       set((state) => {
@@ -87,6 +120,54 @@ export const useToolStore = create<ToolState>()(
     setMoveShowTransformControls: (v) =>
       set((state) => {
         state.moveShowTransformControls = v;
+      }),
+
+    setTolerance: (v) =>
+      set((state) => {
+        state.tolerance = Math.max(0, Math.min(255, v));
+      }),
+
+    setShapeKind: (kind) =>
+      set((state) => {
+        state.shapeKind = kind;
+      }),
+
+    setShapeStrokeWidth: (w) =>
+      set((state) => {
+        state.shapeStrokeWidth = Math.max(0, Math.min(64, w));
+      }),
+
+    setShapeCornerRadius: (r) =>
+      set((state) => {
+        state.shapeCornerRadius = Math.max(0, Math.min(200, r));
+      }),
+
+    setGradientKind: (k) =>
+      set((state) => {
+        state.gradientKind = k;
+      }),
+
+    setTextFontFamily: (font) =>
+      set((state) => {
+        state.textFontFamily = font;
+      }),
+
+    setTextFontSize: (size) =>
+      set((state) => {
+        state.textFontSize = Math.max(8, Math.min(400, size));
+      }),
+
+    addAvailableFont: (font) =>
+      set((state) => {
+        if (!state.availableFonts.includes(font)) {
+          state.availableFonts.push(font);
+        }
+        state.textFontFamily = font;
+      }),
+
+    setCloneSource: (pt) =>
+      set((state) => {
+        state.cloneSource = pt;
       }),
   }))
 );

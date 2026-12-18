@@ -2,6 +2,17 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Plus, X } from 'lucide-react';
 import { WebGLCompositor } from '../../core/engine/WebGLCompositor';
 import { sharedTextureManager } from '../../core/engine/TextureManager';
+import {
+  applyCloneDab,
+  applyDodgeDab,
+  applyHealingDab,
+  applySelectionClip,
+  applySmudgeDab,
+  floodFillSurface,
+  magicWandSelect,
+} from '../../core/engine/rasterOps';
+import { getVectorObjectBounds, hitTestVectorObject } from '../../core/engine/vectorRenderer';
+import { rgbaToHex } from '../../core/math/color';
 import { interpolateCatmullRom, type StrokeSample } from '../../core/math/Spline';
 import { TOOL_BY_ID } from '../../core/tools/toolRegistry';
 import { useDocumentStore } from '../../store/documentStore';
@@ -9,6 +20,7 @@ import { useToolStore } from '../../store/toolStore';
 import { useUIStore } from '../../store/uiStore';
 import { Rulers } from './Rulers';
 import type { HistogramData } from '../../core/workers/histogramWorker';
+import type { SelectionState, VectorObject, VectorPoint } from '../../types';
 
 function stampBrushDab(
   ctx: CanvasRenderingContext2D,
@@ -20,10 +32,14 @@ function stampBrushDab(
   g: number,
   b: number,
   alpha: number,
-  erase: boolean
+  erase: boolean,
+  selection: SelectionState | null
 ): void {
   const rad = Math.max(0.5, radius);
   ctx.save();
+  if (selection) {
+    applySelectionClip(ctx, selection);
+  }
   ctx.globalCompositeOperation = erase ? 'destination-out' : 'source-over';
 
   if (hardness >= 98 || rad <= 1.5) {
@@ -44,6 +60,10 @@ function stampBrushDab(
   ctx.restore();
 }
 
+function makeVectorId(): string {
+  return crypto.randomUUID ? crypto.randomUUID() : `vec-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
 export const Viewport: React.FC = () => {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -57,14 +77,35 @@ export const Viewport: React.FC = () => {
   const closeDocument = useDocumentStore((s) => s.closeDocument);
   const moveLayerPosition = useDocumentStore((s) => s.moveLayerPosition);
   const commitRasterStroke = useDocumentStore((s) => s.commitRasterStroke);
+  const addVectorLayer = useDocumentStore((s) => s.addVectorLayer);
+  const selectVectorObject = useDocumentStore((s) => s.selectVectorObject);
+  const addVectorObject = useDocumentStore((s) => s.addVectorObject);
+  const updateVectorObjectLive = useDocumentStore((s) => s.updateVectorObjectLive);
+  const commitVectorObjectsChange = useDocumentStore((s) => s.commitVectorObjectsChange);
+  const setSelection = useDocumentStore((s) => s.setSelection);
+  const cropDocument = useDocumentStore((s) => s.cropDocument);
   const addGuide = useDocumentStore((s) => s.addGuide);
 
   const activeTool = useToolStore((s) => s.activeTool);
   const brush = useToolStore((s) => s.brush);
   const foregroundColor = useToolStore((s) => s.foregroundColor);
+  const backgroundColor = useToolStore((s) => s.backgroundColor);
+  const moveAutoSelect = useToolStore((s) => s.moveAutoSelect);
+  const moveShowTransformControls = useToolStore((s) => s.moveShowTransformControls);
+  const tolerance = useToolStore((s) => s.tolerance);
+  const shapeKind = useToolStore((s) => s.shapeKind);
+  const shapeStrokeWidth = useToolStore((s) => s.shapeStrokeWidth);
+  const shapeCornerRadius = useToolStore((s) => s.shapeCornerRadius);
+  const gradientKind = useToolStore((s) => s.gradientKind);
+  const textFontFamily = useToolStore((s) => s.textFontFamily);
+  const textFontSize = useToolStore((s) => s.textFontSize);
+  const cloneSource = useToolStore((s) => s.cloneSource);
   const setForegroundColor = useToolStore((s) => s.setForegroundColor);
+  const setBackgroundColor = useToolStore((s) => s.setBackgroundColor);
+  const setCloneSource = useToolStore((s) => s.setCloneSource);
 
   const viewport = useUIStore((s) => s.viewport);
+  const viewportSize = useUIStore((s) => s.viewportSize);
   const showRulers = useUIStore((s) => s.showRulers);
   const showGuides = useUIStore((s) => s.showGuides);
   const setViewport = useUIStore((s) => s.setViewport);
@@ -84,34 +125,69 @@ export const Viewport: React.FC = () => {
     visible: false,
   });
 
+  // Live overlay states for selection drag, shape drag, crop, gradient line, pen path, inline text
+  const [dragBox, setDragBox] = useState<{
+    kind: 'marquee-rect' | 'marquee-ellipse' | 'crop' | 'shape';
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+  } | null>(null);
+  const [lassoPreview, setLassoPreview] = useState<Array<{ x: number; y: number }>>([]);
+  const [gradientLine, setGradientLine] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
+  const [penPoints, setPenPoints] = useState<VectorPoint[]>([]);
+  const [textDraft, setTextDraft] = useState<{ docX: number; docY: number; value: string } | null>(null);
+
   const activeDoc = documents.find((d) => d.id === activeDocumentId);
 
-  // Active interaction refs
   const interactionRef = useRef<{
-    mode: 'none' | 'pan' | 'brush' | 'move-layer';
+    mode:
+      | 'none'
+      | 'pan'
+      | 'brush'
+      | 'retouch'
+      | 'move-layer'
+      | 'move-vector'
+      | 'resize-vector'
+      | 'marquee'
+      | 'lasso'
+      | 'crop'
+      | 'gradient'
+      | 'shape';
     startClientX: number;
     startClientY: number;
+    startDocX: number;
+    startDocY: number;
     startPanX: number;
     startPanY: number;
     layerId?: string;
+    vectorObjId?: string;
+    resizeHandle?: string;
+    beforeVectorObjects?: VectorObject[];
+    beforeSelectedVectorId?: string | null;
+    origVecBounds?: { x: number; y: number; width: number; height: number };
     beforeImage?: ImageData | null;
     moveAccumX: number;
     moveAccumY: number;
     samples: StrokeSample[];
-    lastStampPos: { x: number; y: number } | null;
+    lassoPts: Array<{ x: number; y: number }>;
+    cloneStartDst?: { x: number; y: number };
+    lastDocPt?: { x: number; y: number };
   }>({
     mode: 'none',
     startClientX: 0,
     startClientY: 0,
+    startDocX: 0,
+    startDocY: 0,
     startPanX: 0,
     startPanY: 0,
     moveAccumX: 0,
     moveAccumY: 0,
     samples: [],
-    lastStampPos: null,
+    lassoPts: [],
   });
 
-  // Initialize Histogram Web Worker
+  // Histogram Web Worker
   useEffect(() => {
     const worker = new Worker(new URL('../../core/workers/histogramWorker.ts', import.meta.url), {
       type: 'module',
@@ -133,46 +209,41 @@ export const Viewport: React.FC = () => {
     };
   }, [setHistogram]);
 
-  // Initialize WebGL2 Compositor
+  // WebGL2 Compositor
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-
     const compositor = new WebGLCompositor(canvas, sharedTextureManager, (pixels) => {
       const worker = workerRef.current;
       if (!worker) return;
-      // Transfer copy buffer cleanly to worker
       const copy = new Uint8ClampedArray(pixels);
       worker.postMessage({ pixels: copy }, [copy.buffer]);
     });
     compositorRef.current = compositor;
     setWebglActive(compositor.isWebGL2Active());
-
     return () => {
       compositor.dispose();
       compositorRef.current = null;
     };
   }, [setWebglActive]);
 
-  // Observe container dimensions
+  // Container resize observer
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
-
     const updateSize = () => {
       const rect = container.getBoundingClientRect();
       const dpr = window.devicePixelRatio || 1;
       setViewportSize(rect.width, rect.height);
       compositorRef.current?.resizeCanvas(rect.width, rect.height, dpr);
     };
-
     updateSize();
     const ro = new ResizeObserver(updateSize);
     ro.observe(container);
     return () => ro.disconnect();
   }, [setViewportSize]);
 
-  // Fit initial document once mounted
+  // Fit active document when switched
   useEffect(() => {
     if (activeDoc) {
       const timer = setTimeout(() => {
@@ -183,23 +254,68 @@ export const Viewport: React.FC = () => {
     return undefined;
   }, [activeDocumentId]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Push document & viewport state to compositor
+  // Sync compositor state
   useEffect(() => {
     compositorRef.current?.updateState(activeDoc ?? null, viewport);
   }, [activeDoc, viewport, renderNonce]);
 
-  // Spacebar temporary Pan mode
+  // Pen path completion with Enter / Cancel with Escape
+  const commitPenPath = useCallback(() => {
+    if (!activeDoc || penPoints.length < 2) {
+      setPenPoints([]);
+      return;
+    }
+    let targetLayerId = activeDoc.activeLayerId;
+    const currLayer = activeDoc.layers.find((l) => l.id === targetLayerId);
+    if (!currLayer || (currLayer.type !== 'vector' && currLayer.type !== 'shape')) {
+      targetLayerId = addVectorLayer('Vektor-Pfad');
+    }
+    if (!targetLayerId) return;
+
+    const xs = penPoints.map((p) => p.x);
+    const ys = penPoints.map((p) => p.y);
+    const minX = Math.min(...xs);
+    const minY = Math.min(...ys);
+    const maxX = Math.max(...xs);
+    const maxY = Math.max(...ys);
+
+    const obj: VectorObject = {
+      id: makeVectorId(),
+      name: 'Bézier-Pfad',
+      kind: 'path',
+      x: minX,
+      y: minY,
+      width: Math.max(4, maxX - minX),
+      height: Math.max(4, maxY - minY),
+      rotationDeg: 0,
+      fill: rgbaToHex(foregroundColor),
+      stroke: rgbaToHex(backgroundColor),
+      strokeWidth: Math.max(2, shapeStrokeWidth),
+      opacity: 1,
+      cornerRadius: 0,
+      points: penPoints,
+      closed: true,
+    };
+    addVectorObject(targetLayerId, obj, 'Pfad erstellen');
+    setPenPoints([]);
+  }, [activeDoc, penPoints, addVectorLayer, addVectorObject, foregroundColor, backgroundColor, shapeStrokeWidth]);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.code === 'Space' && !e.repeat && document.activeElement?.tagName !== 'INPUT') {
         e.preventDefault();
         setSpacePressed(true);
       }
+      if (e.key === 'Enter' && activeTool === 'pen' && penPoints.length >= 2) {
+        e.preventDefault();
+        commitPenPath();
+      }
+      if (e.key === 'Escape' && penPoints.length > 0) {
+        setPenPoints([]);
+      }
     };
     const onKeyUp = (e: KeyboardEvent) => {
-      if (e.code === 'Space') {
-        setSpacePressed(false);
-      }
+      if (e.code === 'Space') setSpacePressed(false);
     };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
@@ -207,7 +323,14 @@ export const Viewport: React.FC = () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, []);
+  }, [activeTool, penPoints.length, commitPenPath]);
+
+  const docLeftScreen = activeDoc
+    ? viewportSize.width * 0.5 + viewport.panX - (activeDoc.width * viewport.zoom) * 0.5
+    : 0;
+  const docTopScreen = activeDoc
+    ? viewportSize.height * 0.5 + viewport.panY - (activeDoc.height * viewport.zoom) * 0.5
+    : 0;
 
   const screenToDoc = useCallback(
     (clientX: number, clientY: number): { x: number; y: number; cssX: number; cssY: number } => {
@@ -216,16 +339,14 @@ export const Viewport: React.FC = () => {
       const rect = container.getBoundingClientRect();
       const cssX = clientX - rect.left;
       const cssY = clientY - rect.top;
-      const docLeft = rect.width * 0.5 + viewport.panX - (activeDoc.width * viewport.zoom) * 0.5;
-      const docTop = rect.height * 0.5 + viewport.panY - (activeDoc.height * viewport.zoom) * 0.5;
       return {
-        x: (cssX - docLeft) / viewport.zoom,
-        y: (cssY - docTop) / viewport.zoom,
+        x: (cssX - docLeftScreen) / viewport.zoom,
+        y: (cssY - docTopScreen) / viewport.zoom,
         cssX,
         cssY,
       };
     },
-    [activeDoc, viewport]
+    [activeDoc, viewport.zoom, docLeftScreen, docTopScreen]
   );
 
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
@@ -235,7 +356,6 @@ export const Viewport: React.FC = () => {
     const rect = container.getBoundingClientRect();
     const cssX = e.clientX - rect.left;
     const cssY = e.clientY - rect.top;
-
     if (e.ctrlKey || e.metaKey || Math.abs(e.deltaY) > 0) {
       const factor = e.deltaY < 0 ? 1.12 : 0.89;
       zoomByFactor(factor, cssX, cssY);
@@ -246,7 +366,8 @@ export const Viewport: React.FC = () => {
     ctx: CanvasRenderingContext2D,
     from: StrokeSample,
     to: StrokeSample,
-    erase: boolean
+    erase: boolean,
+    selection: SelectionState | null
   ) => {
     const dist = Math.hypot(to.x - from.x, to.y - from.y);
     const baseRadius = brush.size * 0.5;
@@ -271,9 +392,54 @@ export const Viewport: React.FC = () => {
         foregroundColor.g,
         foregroundColor.b,
         alpha,
-        erase
+        erase,
+        selection
       );
     }
+  };
+
+  const getActiveRasterLayer = () => {
+    if (!activeDoc || !activeDoc.activeLayerId) return null;
+    const layer = activeDoc.layers.find((l) => l.id === activeDoc.activeLayerId);
+    if (!layer || layer.type !== 'raster') {
+      setStatusNotification('Aktive Ebene ist keine Malebene (Raster). Bitte Malebene wählen.');
+      return null;
+    }
+    if (layer.locked.all || layer.locked.imagePixels) {
+      setStatusNotification('Aktive Malebene ist gesperrt.');
+      return null;
+    }
+    return layer;
+  };
+
+  const ensureActiveVectorLayerId = (): string | null => {
+    if (!activeDoc) return null;
+    const curr = activeDoc.layers.find((l) => l.id === activeDoc.activeLayerId);
+    if (curr && (curr.type === 'vector' || curr.type === 'shape' || curr.type === 'text')) {
+      return curr.id;
+    }
+    return addVectorLayer();
+  };
+
+  // Helper: locate clicked vector object across visible vector layers (top-to-bottom)
+  const findVectorObjectAt = (docX: number, docY: number): { layerId: string; obj: VectorObject } | null => {
+    if (!activeDoc) return null;
+    const layersToCheck = moveAutoSelect
+      ? [...activeDoc.layers].reverse()
+      : activeDoc.layers.filter((l) => l.id === activeDoc.activeLayerId);
+
+    for (const layer of layersToCheck) {
+      if (!layer.visible) continue;
+      if (layer.type !== 'vector' && layer.type !== 'text' && layer.type !== 'shape') continue;
+      const objs = layer.vectorObjects ?? [];
+      for (let i = objs.length - 1; i >= 0; i--) {
+        const obj = objs[i]!;
+        if (hitTestVectorObject(obj, docX - layer.transform.x, docY - layer.transform.y)) {
+          return { layerId: layer.id, obj };
+        }
+      }
+    }
+    return null;
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -281,18 +447,19 @@ export const Viewport: React.FC = () => {
     e.currentTarget.setPointerCapture(e.pointerId);
     const coords = screenToDoc(e.clientX, e.clientY);
 
-    // Spacebar or Middle mouse or Hand tool => Pan
     if (spacePressed || e.button === 1 || activeTool === 'hand') {
       interactionRef.current = {
         mode: 'pan',
         startClientX: e.clientX,
         startClientY: e.clientY,
+        startDocX: coords.x,
+        startDocY: coords.y,
         startPanX: viewport.panX,
         startPanY: viewport.panY,
         moveAccumX: 0,
         moveAccumY: 0,
         samples: [],
-        lastStampPos: null,
+        lassoPts: [],
       };
       return;
     }
@@ -305,40 +472,287 @@ export const Viewport: React.FC = () => {
     if (activeTool === 'eyedropper') {
       const sampled = compositorRef.current?.sampleCompositePixel(coords.x, coords.y);
       if (sampled) {
-        setForegroundColor({
+        const picked = {
           r: sampled[0],
           g: sampled[1],
           b: sampled[2],
           a: Number((sampled[3] / 255).toFixed(2)),
-        });
-        setStatusNotification(`Farbe aufgenommen: RGB(${sampled[0]}, ${sampled[1]}, ${sampled[2]})`);
+        };
+        if (e.altKey) {
+          setBackgroundColor(picked);
+          setStatusNotification(`Hintergrundfarbe: RGB(${sampled[0]}, ${sampled[1]}, ${sampled[2]})`);
+        } else {
+          setForegroundColor(picked);
+          setStatusNotification(`Vordergrundfarbe: RGB(${sampled[0]}, ${sampled[1]}, ${sampled[2]})`);
+        }
       }
       return;
     }
 
-    if (activeTool === 'move' && activeDoc.activeLayerId) {
+    if (activeTool === 'move') {
+      const hit = findVectorObjectAt(coords.x, coords.y);
+      if (hit) {
+        const hitLayer = activeDoc.layers.find((l) => l.id === hit.layerId);
+        const beforeObjs = structuredClone(hitLayer?.vectorObjects ?? []);
+        const beforeSel = activeDoc.selectedVectorObjectId;
+        selectVectorObject(hit.layerId, hit.obj.id);
+        const b = getVectorObjectBounds(hit.obj);
+        interactionRef.current = {
+          mode: 'move-vector',
+          startClientX: e.clientX,
+          startClientY: e.clientY,
+          startDocX: coords.x,
+          startDocY: coords.y,
+          startPanX: 0,
+          startPanY: 0,
+          layerId: hit.layerId,
+          vectorObjId: hit.obj.id,
+          beforeVectorObjects: beforeObjs,
+          beforeSelectedVectorId: beforeSel,
+          origVecBounds: b,
+          moveAccumX: 0,
+          moveAccumY: 0,
+          samples: [],
+          lassoPts: [],
+        };
+        setStatusNotification(`Vektorobjekt ausgewählt: ${hit.obj.name}`);
+        return;
+      }
+
+      if (activeDoc.selectedVectorObjectId) {
+        selectVectorObject(activeDoc.activeLayerId, null);
+      }
+
+      if (activeDoc.activeLayerId) {
+        interactionRef.current = {
+          mode: 'move-layer',
+          startClientX: e.clientX,
+          startClientY: e.clientY,
+          startDocX: coords.x,
+          startDocY: coords.y,
+          startPanX: 0,
+          startPanY: 0,
+          layerId: activeDoc.activeLayerId,
+          moveAccumX: 0,
+          moveAccumY: 0,
+          samples: [],
+          lassoPts: [],
+        };
+      }
+      return;
+    }
+
+    if (activeTool === 'marquee-rect' || activeTool === 'marquee-ellipse') {
       interactionRef.current = {
-        mode: 'move-layer',
+        mode: 'marquee',
         startClientX: e.clientX,
         startClientY: e.clientY,
+        startDocX: coords.x,
+        startDocY: coords.y,
         startPanX: 0,
         startPanY: 0,
-        layerId: activeDoc.activeLayerId,
         moveAccumX: 0,
         moveAccumY: 0,
         samples: [],
-        lastStampPos: null,
+        lassoPts: [],
+      };
+      setDragBox({ kind: activeTool, x: coords.x, y: coords.y, w: 0, h: 0 });
+      return;
+    }
+
+    if (activeTool === 'lasso') {
+      const pts = [{ x: coords.x, y: coords.y }];
+      interactionRef.current = {
+        mode: 'lasso',
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        startDocX: coords.x,
+        startDocY: coords.y,
+        startPanX: 0,
+        startPanY: 0,
+        moveAccumX: 0,
+        moveAccumY: 0,
+        samples: [],
+        lassoPts: pts,
+      };
+      setLassoPreview(pts);
+      return;
+    }
+
+    if (activeTool === 'magic-wand') {
+      const layer = getActiveRasterLayer();
+      if (!layer) return;
+      const surface = sharedTextureManager.getSurface(layer.id);
+      if (!surface) return;
+      const sel = magicWandSelect(
+        surface.ctx,
+        activeDoc.width,
+        activeDoc.height,
+        coords.x - layer.transform.x,
+        coords.y - layer.transform.y,
+        tolerance
+      );
+      setSelection(sel);
+      setStatusNotification(`Zauberstab-Auswahl erstellt (Toleranz ${tolerance})`);
+      return;
+    }
+
+    if (activeTool === 'crop') {
+      interactionRef.current = {
+        mode: 'crop',
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        startDocX: coords.x,
+        startDocY: coords.y,
+        startPanX: 0,
+        startPanY: 0,
+        moveAccumX: 0,
+        moveAccumY: 0,
+        samples: [],
+        lassoPts: [],
+      };
+      setDragBox({ kind: 'crop', x: coords.x, y: coords.y, w: 0, h: 0 });
+      return;
+    }
+
+    if (activeTool === 'fill') {
+      const layer = getActiveRasterLayer();
+      if (!layer) return;
+      const surface = sharedTextureManager.ensureSurface(layer.id, activeDoc.width, activeDoc.height);
+      const before = sharedTextureManager.cloneSurfaceData(layer.id);
+      if (!before) return;
+      const changed = floodFillSurface(
+        surface.ctx,
+        activeDoc.width,
+        activeDoc.height,
+        coords.x - layer.transform.x,
+        coords.y - layer.transform.y,
+        foregroundColor,
+        tolerance,
+        activeDoc.selection
+      );
+      if (changed) {
+        sharedTextureManager.markDirty(layer.id);
+        const after = sharedTextureManager.cloneSurfaceData(layer.id);
+        if (after) commitRasterStroke(layer.id, 'Füllwerkzeug', 'fill', before, after);
+        compositorRef.current?.requestRender();
+      }
+      return;
+    }
+
+    if (activeTool === 'gradient') {
+      interactionRef.current = {
+        mode: 'gradient',
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        startDocX: coords.x,
+        startDocY: coords.y,
+        startPanX: 0,
+        startPanY: 0,
+        moveAccumX: 0,
+        moveAccumY: 0,
+        samples: [],
+        lassoPts: [],
+      };
+      setGradientLine({ x1: coords.x, y1: coords.y, x2: coords.x, y2: coords.y });
+      return;
+    }
+
+    if (activeTool === 'shape-rect') {
+      interactionRef.current = {
+        mode: 'shape',
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        startDocX: coords.x,
+        startDocY: coords.y,
+        startPanX: 0,
+        startPanY: 0,
+        moveAccumX: 0,
+        moveAccumY: 0,
+        samples: [],
+        lassoPts: [],
+      };
+      setDragBox({ kind: 'shape', x: coords.x, y: coords.y, w: 0, h: 0 });
+      return;
+    }
+
+    if (activeTool === 'pen') {
+      if (penPoints.length >= 3) {
+        const first = penPoints[0]!;
+        if (Math.hypot(coords.x - first.x, coords.y - first.y) < 12 / viewport.zoom) {
+          commitPenPath();
+          return;
+        }
+      }
+      setPenPoints((pts) => [...pts, { x: coords.x, y: coords.y }]);
+      return;
+    }
+
+    if (activeTool === 'text') {
+      setTextDraft({ docX: coords.x, docY: coords.y, value: '' });
+      return;
+    }
+
+    // Clone Stamp Alt+Click sets source
+    if (activeTool === 'clone-stamp' && e.altKey) {
+      setCloneSource({ x: Math.round(coords.x), y: Math.round(coords.y) });
+      setStatusNotification(`Kopierstempel-Quelle: ${Math.round(coords.x)}, ${Math.round(coords.y)}`);
+      return;
+    }
+
+    // Retouch tools: healing, clone-stamp, smudge, dodge
+    if (
+      activeTool === 'healing' ||
+      activeTool === 'clone-stamp' ||
+      activeTool === 'smudge' ||
+      activeTool === 'dodge'
+    ) {
+      if (activeTool === 'clone-stamp' && !cloneSource) {
+        setStatusNotification('Bitte zuerst Alt+Klick auf der Leinwand für die Stempel-Quelle.');
+        return;
+      }
+      const layer = getActiveRasterLayer();
+      if (!layer) return;
+      const surface = sharedTextureManager.ensureSurface(layer.id, activeDoc.width, activeDoc.height);
+      const beforeImage = sharedTextureManager.cloneSurfaceData(layer.id);
+      const lx = coords.x - layer.transform.x;
+      const ly = coords.y - layer.transform.y;
+      const rad = brush.size * 0.5;
+      const op = brush.opacity / 100;
+
+      if (activeTool === 'healing') applyHealingDab(surface.ctx, lx, ly, rad, op);
+      else if (activeTool === 'dodge') applyDodgeDab(surface.ctx, lx, ly, rad, op, e.altKey);
+      else if (activeTool === 'clone-stamp' && cloneSource) {
+        applyCloneDab(surface.ctx, cloneSource.x, cloneSource.y, lx, ly, rad, op);
+      }
+
+      sharedTextureManager.markDirty(layer.id);
+      compositorRef.current?.requestRender();
+
+      interactionRef.current = {
+        mode: 'retouch',
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        startDocX: coords.x,
+        startDocY: coords.y,
+        startPanX: 0,
+        startPanY: 0,
+        layerId: layer.id,
+        beforeImage,
+        moveAccumX: 0,
+        moveAccumY: 0,
+        samples: [],
+        lassoPts: [],
+        cloneStartDst: { x: lx, y: ly },
+        lastDocPt: { x: lx, y: ly },
       };
       return;
     }
 
     // Brush / Eraser painting on active raster layer
-    if ((activeTool === 'brush' || activeTool === 'eraser') && activeDoc.activeLayerId) {
-      const layer = activeDoc.layers.find((l) => l.id === activeDoc.activeLayerId);
-      if (!layer || layer.type !== 'raster' || layer.locked.all || layer.locked.imagePixels) {
-        setStatusNotification('Aktive Ebene ist gesperrt oder keine Rasterebene.');
-        return;
-      }
+    if (activeTool === 'brush' || activeTool === 'eraser') {
+      const layer = getActiveRasterLayer();
+      if (!layer) return;
 
       const surface = sharedTextureManager.ensureSurface(layer.id, activeDoc.width, activeDoc.height);
       const beforeImage = sharedTextureManager.cloneSurfaceData(layer.id);
@@ -347,8 +761,7 @@ export const Viewport: React.FC = () => {
       const localY = coords.y - layer.transform.y;
       const sample: StrokeSample = { x: localX, y: localY, pressure };
 
-      const erase = activeTool === 'eraser';
-      paintBetween(surface.ctx, sample, sample, erase);
+      paintBetween(surface.ctx, sample, sample, activeTool === 'eraser', activeDoc.selection);
       sharedTextureManager.markDirty(layer.id);
       compositorRef.current?.requestRender();
 
@@ -356,6 +769,8 @@ export const Viewport: React.FC = () => {
         mode: 'brush',
         startClientX: e.clientX,
         startClientY: e.clientY,
+        startDocX: coords.x,
+        startDocY: coords.y,
         startPanX: 0,
         startPanY: 0,
         layerId: layer.id,
@@ -363,12 +778,12 @@ export const Viewport: React.FC = () => {
         moveAccumX: 0,
         moveAccumY: 0,
         samples: [sample],
-        lastStampPos: { x: localX, y: localY },
+        lassoPts: [],
       };
     }
   };
 
-  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+  const handlePointerMove = (e: React.PointerEvent<HTMLElement>) => {
     const coords = screenToDoc(e.clientX, e.clientY);
     setCursorOverlay({ x: coords.cssX, y: coords.cssY, visible: true });
 
@@ -386,9 +801,70 @@ export const Viewport: React.FC = () => {
 
     const inter = interactionRef.current;
     if (inter.mode === 'pan') {
-      const dx = e.clientX - inter.startClientX;
-      const dy = e.clientY - inter.startClientY;
-      setViewport({ panX: inter.startPanX + dx, panY: inter.startPanY + dy });
+      setViewport({
+        panX: inter.startPanX + (e.clientX - inter.startClientX),
+        panY: inter.startPanY + (e.clientY - inter.startClientY),
+      });
+      return;
+    }
+
+    if (inter.mode === 'move-vector' && inter.layerId && inter.vectorObjId && inter.origVecBounds) {
+      const dx = coords.x - inter.startDocX;
+      const dy = coords.y - inter.startDocY;
+      const layer = activeDoc?.layers.find((l) => l.id === inter.layerId);
+      const obj = layer?.vectorObjects?.find((o) => o.id === inter.vectorObjId);
+      if (obj) {
+        if ((obj.kind === 'path' || obj.kind === 'polygon') && inter.beforeVectorObjects) {
+          const origObj = inter.beforeVectorObjects.find((o) => o.id === inter.vectorObjId);
+          if (origObj?.points) {
+            const shifted = origObj.points.map((pt) => ({
+              ...pt,
+              x: pt.x + dx,
+              y: pt.y + dy,
+            }));
+            updateVectorObjectLive(inter.layerId, inter.vectorObjId, {
+              x: inter.origVecBounds.x + dx,
+              y: inter.origVecBounds.y + dy,
+              points: shifted,
+            });
+            return;
+          }
+        }
+        updateVectorObjectLive(inter.layerId, inter.vectorObjId, {
+          x: Math.round(inter.origVecBounds.x + dx),
+          y: Math.round(inter.origVecBounds.y + dy),
+        });
+      }
+      return;
+    }
+
+    if (inter.mode === 'resize-vector' && inter.layerId && inter.vectorObjId && inter.origVecBounds) {
+      const dx = coords.x - inter.startDocX;
+      const dy = coords.y - inter.startDocY;
+      const b = inter.origVecBounds;
+      const handle = inter.resizeHandle ?? 'se';
+      let nx = b.x;
+      let ny = b.y;
+      let nw = b.width;
+      let nh = b.height;
+
+      if (handle.includes('e')) nw = Math.max(8, b.width + dx);
+      if (handle.includes('s')) nh = Math.max(8, b.height + dy);
+      if (handle.includes('w')) {
+        nw = Math.max(8, b.width - dx);
+        nx = b.x + (b.width - nw);
+      }
+      if (handle.includes('n')) {
+        nh = Math.max(8, b.height - dy);
+        ny = b.y + (b.height - nh);
+      }
+
+      updateVectorObjectLive(inter.layerId, inter.vectorObjId, {
+        x: Math.round(nx),
+        y: Math.round(ny),
+        width: Math.round(nw),
+        height: Math.round(nh),
+      });
       return;
     }
 
@@ -403,6 +879,58 @@ export const Viewport: React.FC = () => {
       return;
     }
 
+    if (inter.mode === 'marquee' || inter.mode === 'crop' || inter.mode === 'shape') {
+      const x = Math.min(inter.startDocX, coords.x);
+      const y = Math.min(inter.startDocY, coords.y);
+      const w = Math.abs(coords.x - inter.startDocX);
+      const h = Math.abs(coords.y - inter.startDocY);
+      const kind =
+        inter.mode === 'crop'
+          ? 'crop'
+          : inter.mode === 'shape'
+          ? 'shape'
+          : activeTool === 'marquee-ellipse'
+          ? 'marquee-ellipse'
+          : 'marquee-rect';
+      setDragBox({ kind, x, y, w, h });
+      return;
+    }
+
+    if (inter.mode === 'lasso') {
+      inter.lassoPts.push({ x: coords.x, y: coords.y });
+      setLassoPreview([...inter.lassoPts]);
+      return;
+    }
+
+    if (inter.mode === 'gradient') {
+      setGradientLine({ x1: inter.startDocX, y1: inter.startDocY, x2: coords.x, y2: coords.y });
+      return;
+    }
+
+    if (inter.mode === 'retouch' && inter.layerId && activeDoc) {
+      const layer = activeDoc.layers.find((l) => l.id === inter.layerId);
+      const surface = sharedTextureManager.getSurface(inter.layerId);
+      if (!layer || !surface) return;
+      const lx = coords.x - layer.transform.x;
+      const ly = coords.y - layer.transform.y;
+      const rad = brush.size * 0.5;
+      const op = brush.opacity / 100;
+
+      if (activeTool === 'healing') applyHealingDab(surface.ctx, lx, ly, rad, op);
+      else if (activeTool === 'dodge') applyDodgeDab(surface.ctx, lx, ly, rad, op, e.altKey);
+      else if (activeTool === 'smudge' && inter.lastDocPt) {
+        applySmudgeDab(surface.ctx, inter.lastDocPt.x, inter.lastDocPt.y, lx, ly, rad, op);
+      } else if (activeTool === 'clone-stamp' && cloneSource && inter.cloneStartDst) {
+        const sx = cloneSource.x + (lx - inter.cloneStartDst.x);
+        const sy = cloneSource.y + (ly - inter.cloneStartDst.y);
+        applyCloneDab(surface.ctx, sx, sy, lx, ly, rad, op);
+      }
+      inter.lastDocPt = { x: lx, y: ly };
+      sharedTextureManager.markDirty(inter.layerId);
+      compositorRef.current?.requestRender();
+      return;
+    }
+
     if (inter.mode === 'brush' && inter.layerId && activeDoc) {
       const layer = activeDoc.layers.find((l) => l.id === inter.layerId);
       const surface = sharedTextureManager.getSurface(inter.layerId);
@@ -414,7 +942,6 @@ export const Viewport: React.FC = () => {
         y: coords.y - layer.transform.y,
         pressure,
       };
-
       const samples = inter.samples;
       const prev = samples[samples.length - 1] ?? next;
       const erase = activeTool === 'eraser';
@@ -427,12 +954,12 @@ export const Viewport: React.FC = () => {
         let last = p1;
         for (let t = 0.25; t <= 1; t += 0.25) {
           const pt = interpolateCatmullRom(p0, p1, p2, p3, t);
-          paintBetween(surface.ctx, last, pt, erase);
+          paintBetween(surface.ctx, last, pt, erase, activeDoc.selection);
           last = pt;
         }
-        paintBetween(surface.ctx, p2, next, erase);
+        paintBetween(surface.ctx, p2, next, erase, activeDoc.selection);
       } else {
-        paintBetween(surface.ctx, prev, next, erase);
+        paintBetween(surface.ctx, prev, next, erase, activeDoc.selection);
       }
 
       samples.push(next);
@@ -443,21 +970,193 @@ export const Viewport: React.FC = () => {
 
   const handlePointerUp = () => {
     const inter = interactionRef.current;
-    if (inter.mode === 'brush' && inter.layerId && inter.beforeImage) {
+
+    if ((inter.mode === 'brush' || inter.mode === 'retouch') && inter.layerId && inter.beforeImage) {
       const afterImage = sharedTextureManager.cloneSurfaceData(inter.layerId);
       if (afterImage) {
-        const label = activeTool === 'eraser' ? 'Radiergummi' : 'Pinselstrich';
+        const label = TOOL_BY_ID[activeTool].label;
         commitRasterStroke(inter.layerId, label, activeTool, inter.beforeImage, afterImage);
       }
-    } else if (inter.mode === 'move-layer' && inter.layerId && (Math.abs(inter.moveAccumX) > 0.5 || Math.abs(inter.moveAccumY) > 0.5)) {
-      // Revert non-recorded delta and commit single crisp Undo command
+    } else if (
+      inter.mode === 'move-layer' &&
+      inter.layerId &&
+      (Math.abs(inter.moveAccumX) > 0.5 || Math.abs(inter.moveAccumY) > 0.5)
+    ) {
       moveLayerPosition(inter.layerId, -inter.moveAccumX, -inter.moveAccumY, false);
       moveLayerPosition(inter.layerId, inter.moveAccumX, inter.moveAccumY, true);
+    } else if (
+      (inter.mode === 'move-vector' || inter.mode === 'resize-vector') &&
+      inter.layerId &&
+      inter.beforeVectorObjects
+    ) {
+      commitVectorObjectsChange(
+        inter.layerId,
+        inter.mode === 'move-vector' ? 'Vektorobjekt verschieben' : 'Vektorobjekt skalieren',
+        inter.beforeVectorObjects,
+        inter.beforeSelectedVectorId ?? null
+      );
+    } else if (inter.mode === 'marquee' && dragBox) {
+      if (dragBox.w >= 3 && dragBox.h >= 3) {
+        setSelection({
+          shape: dragBox.kind === 'marquee-ellipse' ? 'ellipse' : 'rect',
+          x: Math.round(dragBox.x),
+          y: Math.round(dragBox.y),
+          width: Math.round(dragBox.w),
+          height: Math.round(dragBox.h),
+        });
+      } else {
+        setSelection(null);
+      }
+      setDragBox(null);
+    } else if (inter.mode === 'lasso') {
+      if (inter.lassoPts.length >= 3) {
+        const xs = inter.lassoPts.map((p) => p.x);
+        const ys = inter.lassoPts.map((p) => p.y);
+        const minX = Math.min(...xs);
+        const minY = Math.min(...ys);
+        const maxX = Math.max(...xs);
+        const maxY = Math.max(...ys);
+        setSelection({
+          shape: 'polygon',
+          x: Math.round(minX),
+          y: Math.round(minY),
+          width: Math.max(1, Math.round(maxX - minX)),
+          height: Math.max(1, Math.round(maxY - minY)),
+          points: inter.lassoPts,
+        });
+      }
+      setLassoPreview([]);
+    } else if (inter.mode === 'crop' && dragBox && activeDoc) {
+      if (dragBox.w >= 16 && dragBox.h >= 16) {
+        const cx = Math.max(0, Math.round(dragBox.x));
+        const cy = Math.max(0, Math.round(dragBox.y));
+        const cw = Math.min(activeDoc.width - cx, Math.round(dragBox.w));
+        const ch = Math.min(activeDoc.height - cy, Math.round(dragBox.h));
+        if (cw >= 8 && ch >= 8) {
+          cropDocument(cx, cy, cw, ch);
+          setTimeout(() => fitToScreen(cw, ch), 25);
+          setStatusNotification(`Zugeschnitten auf ${cw} × ${ch} px`);
+        }
+      }
+      setDragBox(null);
+    } else if (inter.mode === 'gradient' && gradientLine && activeDoc) {
+      const layer = getActiveRasterLayer();
+      if (layer && Math.hypot(gradientLine.x2 - gradientLine.x1, gradientLine.y2 - gradientLine.y1) > 4) {
+        const surf = sharedTextureManager.ensureSurface(layer.id, activeDoc.width, activeDoc.height);
+        const before = sharedTextureManager.cloneSurfaceData(layer.id);
+        if (before) {
+          const ctx = surf.ctx;
+          ctx.save();
+          if (activeDoc.selection) applySelectionClip(ctx, activeDoc.selection);
+          const x1 = gradientLine.x1 - layer.transform.x;
+          const y1 = gradientLine.y1 - layer.transform.y;
+          const x2 = gradientLine.x2 - layer.transform.x;
+          const y2 = gradientLine.y2 - layer.transform.y;
+          const r = Math.hypot(x2 - x1, y2 - y1);
+          const grad =
+            gradientKind === 'radial'
+              ? ctx.createRadialGradient(x1, y1, 0, x1, y1, r)
+              : ctx.createLinearGradient(x1, y1, x2, y2);
+          grad.addColorStop(0, rgbaToHex(foregroundColor));
+          grad.addColorStop(1, rgbaToHex(backgroundColor));
+          ctx.fillStyle = grad;
+          ctx.fillRect(0, 0, activeDoc.width, activeDoc.height);
+          ctx.restore();
+          sharedTextureManager.markDirty(layer.id);
+          const after = sharedTextureManager.cloneSurfaceData(layer.id);
+          if (after) commitRasterStroke(layer.id, 'Verlauf', 'gradient', before, after);
+          compositorRef.current?.requestRender();
+        }
+      }
+      setGradientLine(null);
+    } else if (inter.mode === 'shape' && dragBox && activeDoc) {
+      if (dragBox.w >= 6 && dragBox.h >= 6) {
+        const layerId = ensureActiveVectorLayerId();
+        if (layerId) {
+          const rx = Math.round(dragBox.x);
+          const ry = Math.round(dragBox.y);
+          const rw = Math.round(dragBox.w);
+          const rh = Math.round(dragBox.h);
+          let points: VectorPoint[] | undefined;
+          if (shapeKind === 'polygon') {
+            const cx = rx + rw * 0.5;
+            const cy = ry + rh * 0.5;
+            const radX = rw * 0.5;
+            const radY = rh * 0.5;
+            points = Array.from({ length: 6 }, (_, i) => {
+              const a = (i / 6) * Math.PI * 2 - Math.PI / 2;
+              return { x: cx + Math.cos(a) * radX, y: cy + Math.sin(a) * radY };
+            });
+          }
+
+          const obj: VectorObject = {
+            id: makeVectorId(),
+            name:
+              shapeKind === 'ellipse'
+                ? 'Ellipse'
+                : shapeKind === 'polygon'
+                ? 'Polygon'
+                : 'Rechteck',
+            kind: shapeKind,
+            x: rx,
+            y: ry,
+            width: rw,
+            height: rh,
+            rotationDeg: 0,
+            fill: rgbaToHex(foregroundColor),
+            stroke: shapeStrokeWidth > 0 ? rgbaToHex(backgroundColor) : null,
+            strokeWidth: shapeStrokeWidth,
+            opacity: 1,
+            cornerRadius: shapeKind === 'rect' ? shapeCornerRadius : 0,
+            points,
+            closed: true,
+          };
+          addVectorObject(layerId, obj, `${obj.name} zeichnen`);
+        }
+      }
+      setDragBox(null);
     }
 
     interactionRef.current.mode = 'none';
     interactionRef.current.beforeImage = null;
+    interactionRef.current.beforeVectorObjects = undefined;
     interactionRef.current.samples = [];
+  };
+
+  const commitTextDraft = () => {
+    if (!textDraft || !textDraft.value.trim()) {
+      setTextDraft(null);
+      return;
+    }
+    const layerId = ensureActiveVectorLayerId();
+    if (!layerId) {
+      setTextDraft(null);
+      return;
+    }
+    const textVal = textDraft.value.trim();
+    const estWidth = Math.max(80, textVal.length * textFontSize * 0.58);
+    const estHeight = Math.max(textFontSize * 1.25, textVal.split('\n').length * textFontSize * 1.2);
+    const obj: VectorObject = {
+      id: makeVectorId(),
+      name: `Text: ${textVal.slice(0, 14)}`,
+      kind: 'text',
+      x: Math.round(textDraft.docX),
+      y: Math.round(textDraft.docY),
+      width: Math.round(estWidth),
+      height: Math.round(estHeight),
+      rotationDeg: 0,
+      fill: rgbaToHex(foregroundColor),
+      stroke: null,
+      strokeWidth: 0,
+      opacity: 1,
+      cornerRadius: 0,
+      text: textVal,
+      fontFamily: textFontFamily,
+      fontSize: textFontSize,
+      fontWeight: 600,
+    };
+    addVectorObject(layerId, obj, 'Text erstellen');
+    setTextDraft(null);
   };
 
   const isBrushCursor =
@@ -469,20 +1168,44 @@ export const Viewport: React.FC = () => {
       activeTool === 'smudge' ||
       activeTool === 'dodge');
 
-  const cursorCss = spacePressed
-    ? 'grab'
-    : TOOL_BY_ID[activeTool].cursor;
+  const cursorCss = spacePressed ? 'grab' : TOOL_BY_ID[activeTool].cursor;
 
-  const docLeftScreen = activeDoc
-    ? useUIStore.getState().viewportSize.width * 0.5 +
-      viewport.panX -
-      (activeDoc.width * viewport.zoom) * 0.5
-    : 0;
-  const docTopScreen = activeDoc
-    ? useUIStore.getState().viewportSize.height * 0.5 +
-      viewport.panY -
-      (activeDoc.height * viewport.zoom) * 0.5
-    : 0;
+  // Selected Vector Object for bounding box overlay
+  const selectedVecEntry = (() => {
+    if (!activeDoc || !activeDoc.selectedVectorObjectId) return null;
+    for (const l of activeDoc.layers) {
+      if (!l.visible) continue;
+      const obj = l.vectorObjects?.find((o) => o.id === activeDoc.selectedVectorObjectId);
+      if (obj) return { layer: l, obj, bounds: getVectorObjectBounds(obj) };
+    }
+    return null;
+  })();
+
+  const startResizeVector = (handle: string, e: React.PointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    if (!selectedVecEntry || !activeDoc) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const coords = screenToDoc(e.clientX, e.clientY);
+    interactionRef.current = {
+      mode: 'resize-vector',
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      startDocX: coords.x,
+      startDocY: coords.y,
+      startPanX: 0,
+      startPanY: 0,
+      layerId: selectedVecEntry.layer.id,
+      vectorObjId: selectedVecEntry.obj.id,
+      resizeHandle: handle,
+      beforeVectorObjects: structuredClone(selectedVecEntry.layer.vectorObjects ?? []),
+      beforeSelectedVectorId: activeDoc.selectedVectorObjectId,
+      origVecBounds: selectedVecEntry.bounds,
+      moveAccumX: 0,
+      moveAccumY: 0,
+      samples: [],
+      lassoPts: [],
+    };
+  };
 
   return (
     <div className="flex-1 flex flex-col min-w-0 min-h-0 bg-[#141416]">
@@ -530,10 +1253,16 @@ export const Viewport: React.FC = () => {
         </button>
       </div>
 
-      {/* Canvas + Rulers Container */}
+      {/* Canvas + Rulers + Interactive Overlays */}
       <div
         ref={containerRef}
         onWheel={handleWheel}
+        onPointerMove={(e) => {
+          if (interactionRef.current.mode === 'resize-vector') handlePointerMove(e);
+        }}
+        onPointerUp={() => {
+          if (interactionRef.current.mode === 'resize-vector') handlePointerUp();
+        }}
         onPointerLeave={() => setCursorOverlay((c) => ({ ...c, visible: false }))}
         className="relative flex-1 overflow-hidden bg-[#141416]"
       >
@@ -551,9 +1280,189 @@ export const Viewport: React.FC = () => {
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerUp}
+          onDoubleClick={() => {
+            if (activeTool === 'pen' && penPoints.length >= 2) commitPenPath();
+          }}
           style={{ cursor: cursorCss }}
           className="w-full h-full block touch-none"
         />
+
+        {/* SVG Overlays: Marching Ants Selection, Drag Boxes, Gradient Line, Pen Path */}
+        {activeDoc && (
+          <svg className="pointer-events-none absolute inset-0 w-full h-full z-10 overflow-visible">
+            {/* Active Selection Marching Ants */}
+            {activeDoc.selection && (() => {
+              const sel = activeDoc.selection;
+              const sx = docLeftScreen + sel.x * viewport.zoom;
+              const sy = docTopScreen + sel.y * viewport.zoom;
+              const sw = sel.width * viewport.zoom;
+              const sh = sel.height * viewport.zoom;
+
+              if (sel.shape === 'ellipse') {
+                return (
+                  <g>
+                    <ellipse cx={sx + sw / 2} cy={sy + sh / 2} rx={sw / 2} ry={sh / 2} fill="none" stroke="#000" strokeWidth={1} />
+                    <ellipse cx={sx + sw / 2} cy={sy + sh / 2} rx={sw / 2} ry={sh / 2} fill="none" stroke="#fff" strokeWidth={1} strokeDasharray="6 6" className="pf-marching-ants" />
+                  </g>
+                );
+              }
+              if (sel.shape === 'polygon' && sel.points && sel.points.length >= 3) {
+                const ptsAttr = sel.points
+                  .map((p) => `${docLeftScreen + p.x * viewport.zoom},${docTopScreen + p.y * viewport.zoom}`)
+                  .join(' ');
+                return (
+                  <g>
+                    <polygon points={ptsAttr} fill="none" stroke="#000" strokeWidth={1} />
+                    <polygon points={ptsAttr} fill="none" stroke="#fff" strokeWidth={1} strokeDasharray="6 6" className="pf-marching-ants" />
+                  </g>
+                );
+              }
+              return (
+                <g>
+                  <rect x={sx} y={sy} width={sw} height={sh} fill="none" stroke="#000" strokeWidth={1} />
+                  <rect x={sx} y={sy} width={sw} height={sh} fill="none" stroke="#fff" strokeWidth={1} strokeDasharray="6 6" className="pf-marching-ants" />
+                </g>
+              );
+            })()}
+
+            {/* Drag Box Preview (Marquee / Crop / Shape) */}
+            {dragBox && (() => {
+              const bx = docLeftScreen + dragBox.x * viewport.zoom;
+              const by = docTopScreen + dragBox.y * viewport.zoom;
+              const bw = dragBox.w * viewport.zoom;
+              const bh = dragBox.h * viewport.zoom;
+              if (dragBox.kind === 'marquee-ellipse') {
+                return <ellipse cx={bx + bw / 2} cy={by + bh / 2} rx={bw / 2} ry={bh / 2} fill="rgba(59,130,246,0.12)" stroke="#60a5fa" strokeWidth={1.2} strokeDasharray="4 4" />;
+              }
+              return (
+                <rect
+                  x={bx}
+                  y={by}
+                  width={bw}
+                  height={bh}
+                  fill={dragBox.kind === 'crop' ? 'rgba(255,255,255,0.06)' : 'rgba(59,130,246,0.12)'}
+                  stroke={dragBox.kind === 'crop' ? '#facc15' : '#60a5fa'}
+                  strokeWidth={1.5}
+                  strokeDasharray="5 4"
+                />
+              );
+            })()}
+
+            {/* Lasso Live Preview */}
+            {lassoPreview.length >= 2 && (
+              <polyline
+                points={lassoPreview
+                  .map((p) => `${docLeftScreen + p.x * viewport.zoom},${docTopScreen + p.y * viewport.zoom}`)
+                  .join(' ')}
+                fill="none"
+                stroke="#60a5fa"
+                strokeWidth={1.5}
+                strokeDasharray="4 4"
+              />
+            )}
+
+            {/* Gradient Preview Line */}
+            {gradientLine && (
+              <line
+                x1={docLeftScreen + gradientLine.x1 * viewport.zoom}
+                y1={docTopScreen + gradientLine.y1 * viewport.zoom}
+                x2={docLeftScreen + gradientLine.x2 * viewport.zoom}
+                y2={docTopScreen + gradientLine.y2 * viewport.zoom}
+                stroke="#f8fafc"
+                strokeWidth={1.5}
+                strokeDasharray="4 3"
+              />
+            )}
+
+            {/* Pen Path Anchor Points */}
+            {penPoints.length > 0 && (
+              <g>
+                <polyline
+                  points={penPoints
+                    .map((p) => `${docLeftScreen + p.x * viewport.zoom},${docTopScreen + p.y * viewport.zoom}`)
+                    .join(' ')}
+                  fill="none"
+                  stroke="#3b82f6"
+                  strokeWidth={1.5}
+                />
+                {penPoints.map((pt, idx) => (
+                  <rect
+                    key={idx}
+                    x={docLeftScreen + pt.x * viewport.zoom - 3.5}
+                    y={docTopScreen + pt.y * viewport.zoom - 3.5}
+                    width={7}
+                    height={7}
+                    fill={idx === 0 ? '#60a5fa' : '#ffffff'}
+                    stroke="#1e3a8a"
+                    strokeWidth={1.2}
+                  />
+                ))}
+              </g>
+            )}
+          </svg>
+        )}
+
+        {/* Selected Vector Object Bounding Box & Resize Handles */}
+        {selectedVecEntry && moveShowTransformControls && (
+          <div
+            style={{
+              left: `${docLeftScreen + (selectedVecEntry.bounds.x + selectedVecEntry.layer.transform.x) * viewport.zoom}px`,
+              top: `${docTopScreen + (selectedVecEntry.bounds.y + selectedVecEntry.layer.transform.y) * viewport.zoom}px`,
+              width: `${selectedVecEntry.bounds.width * viewport.zoom}px`,
+              height: `${selectedVecEntry.bounds.height * viewport.zoom}px`,
+            }}
+            className="pointer-events-none absolute border border-[#3b82f6] z-10"
+          >
+            {(['nw', 'ne', 'sw', 'se'] as const).map((h) => {
+              const posClass =
+                h === 'nw'
+                  ? '-top-1.5 -left-1.5 cursor-nwse-resize'
+                  : h === 'ne'
+                  ? '-top-1.5 -right-1.5 cursor-nesw-resize'
+                  : h === 'sw'
+                  ? '-bottom-1.5 -left-1.5 cursor-nesw-resize'
+                  : '-bottom-1.5 -right-1.5 cursor-nwse-resize';
+              return (
+                <div
+                  key={h}
+                  onPointerDown={(e) => startResizeVector(h, e)}
+                  className={`pointer-events-auto absolute w-2.5 h-2.5 bg-white border border-[#2563eb] rounded-[1px] ${posClass}`}
+                />
+              );
+            })}
+          </div>
+        )}
+
+        {/* Inline Text Entry Box */}
+        {textDraft && (
+          <div
+            style={{
+              left: `${docLeftScreen + textDraft.docX * viewport.zoom}px`,
+              top: `${docTopScreen + textDraft.docY * viewport.zoom}px`,
+            }}
+            className="absolute z-30 bg-[#1b1b1f] border border-[#3b82f6] rounded-sm p-1.5 shadow-xl flex items-center gap-1.5"
+          >
+            <input
+              autoFocus
+              type="text"
+              value={textDraft.value}
+              onChange={(e) => setTextDraft({ ...textDraft, value: e.target.value })}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') commitTextDraft();
+                if (e.key === 'Escape') setTextDraft(null);
+              }}
+              placeholder="Text eingeben..."
+              className="bg-[#141416] border border-[#34343c] rounded-sm px-2 py-1 text-[12px] text-white outline-none w-48"
+            />
+            <button
+              type="button"
+              onClick={commitTextDraft}
+              className="px-2 py-1 text-[11px] bg-[#3b82f6] hover:bg-[#2563eb] text-white rounded-sm cursor-pointer"
+            >
+              OK
+            </button>
+          </div>
+        )}
 
         {/* Guides Overlay */}
         {showGuides && activeDoc && activeDoc.guides.length > 0 && (
@@ -576,7 +1485,7 @@ export const Viewport: React.FC = () => {
           </div>
         )}
 
-        {/* Dynamic Brush / Eraser Cursor Ring */}
+        {/* Dynamic Brush / Retouch Cursor Ring */}
         {isBrushCursor && cursorOverlay.visible && (
           <div
             style={{

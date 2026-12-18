@@ -1,16 +1,160 @@
 import React from 'react';
+import { Trash2 } from 'lucide-react';
 import { useDocumentStore } from '../../store/documentStore';
 
 export const PropertiesPanel: React.FC = () => {
   const activeDoc = useDocumentStore((s) =>
     s.documents.find((d) => d.id === s.activeDocumentId)
   );
+  const updateVectorObjectLive = useDocumentStore((s) => s.updateVectorObjectLive);
+  const commitVectorObjectsChange = useDocumentStore((s) => s.commitVectorObjectsChange);
+  const deleteSelectedVectorObject = useDocumentStore((s) => s.deleteSelectedVectorObject);
 
   if (!activeDoc) return null;
   const activeLayer = activeDoc.layers.find((l) => l.id === activeDoc.activeLayerId);
+  const selectedObj =
+    activeLayer?.vectorObjects?.find((o) => o.id === activeDoc.selectedVectorObjectId) ?? null;
+
+  const commitPropChange = (label: string, patch: Record<string, unknown>) => {
+    if (!activeLayer || !selectedObj) return;
+    const beforeObjs = structuredClone(activeLayer.vectorObjects ?? []);
+    updateVectorObjectLive(activeLayer.id, selectedObj.id, patch);
+    commitVectorObjectsChange(activeLayer.id, label, beforeObjs, selectedObj.id);
+  };
 
   return (
     <div className="p-3 space-y-4 overflow-y-auto h-full text-[11px]">
+      {activeLayer && selectedObj && (
+        <section className="space-y-2.5">
+          <div className="flex items-center justify-between pb-1 border-b border-[#34343c]">
+            <h3 className="text-[11px] font-semibold text-[#93c5fd]">
+              Vektorobjekt: {selectedObj.name}
+            </h3>
+            <button
+              type="button"
+              onClick={deleteSelectedVectorObject}
+              title="Vektorobjekt löschen (Entf)"
+              className="p-1 text-[#a1a1aa] hover:text-[#f87171] cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <label className="space-y-0.5">
+              <span className="text-[10px] text-[#a1a1aa]">X (px)</span>
+              <input
+                type="number"
+                value={Math.round(selectedObj.x)}
+                onChange={(e) =>
+                  commitPropChange('Vektor X', { x: Number(e.target.value) || 0 })
+                }
+                className="w-full bg-[#141416] border border-[#34343c] rounded-sm px-1.5 py-1 font-mono-tabular text-[#ececef]"
+              />
+            </label>
+            <label className="space-y-0.5">
+              <span className="text-[10px] text-[#a1a1aa]">Y (px)</span>
+              <input
+                type="number"
+                value={Math.round(selectedObj.y)}
+                onChange={(e) =>
+                  commitPropChange('Vektor Y', { y: Number(e.target.value) || 0 })
+                }
+                className="w-full bg-[#141416] border border-[#34343c] rounded-sm px-1.5 py-1 font-mono-tabular text-[#ececef]"
+              />
+            </label>
+            <label className="space-y-0.5">
+              <span className="text-[10px] text-[#a1a1aa]">Breite (px)</span>
+              <input
+                type="number"
+                min={4}
+                value={Math.round(selectedObj.width)}
+                onChange={(e) =>
+                  commitPropChange('Vektor Breite', { width: Math.max(4, Number(e.target.value) || 4) })
+                }
+                className="w-full bg-[#141416] border border-[#34343c] rounded-sm px-1.5 py-1 font-mono-tabular text-[#ececef]"
+              />
+            </label>
+            <label className="space-y-0.5">
+              <span className="text-[10px] text-[#a1a1aa]">Höhe (px)</span>
+              <input
+                type="number"
+                min={4}
+                value={Math.round(selectedObj.height)}
+                onChange={(e) =>
+                  commitPropChange('Vektor Höhe', { height: Math.max(4, Number(e.target.value) || 4) })
+                }
+                className="w-full bg-[#141416] border border-[#34343c] rounded-sm px-1.5 py-1 font-mono-tabular text-[#ececef]"
+              />
+            </label>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <label className="space-y-0.5">
+              <span className="text-[10px] text-[#a1a1aa]">Füllung</span>
+              <input
+                type="color"
+                value={selectedObj.fill ?? '#3B82F6'}
+                onChange={(e) => commitPropChange('Füllfarbe', { fill: e.target.value })}
+                className="w-full h-7 bg-[#141416] border border-[#34343c] rounded-sm cursor-pointer"
+              />
+            </label>
+            <label className="space-y-0.5">
+              <span className="text-[10px] text-[#a1a1aa]">Kontur</span>
+              <input
+                type="color"
+                value={selectedObj.stroke ?? '#FFFFFF'}
+                onChange={(e) => commitPropChange('Konturfarbe', { stroke: e.target.value })}
+                className="w-full h-7 bg-[#141416] border border-[#34343c] rounded-sm cursor-pointer"
+              />
+            </label>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <label className="space-y-0.5">
+              <span className="text-[10px] text-[#a1a1aa]">Konturstärke (px)</span>
+              <input
+                type="number"
+                min={0}
+                max={64}
+                value={selectedObj.strokeWidth}
+                onChange={(e) =>
+                  commitPropChange('Konturstärke', { strokeWidth: Math.max(0, Number(e.target.value) || 0) })
+                }
+                className="w-full bg-[#141416] border border-[#34343c] rounded-sm px-1.5 py-1 font-mono-tabular text-[#ececef]"
+              />
+            </label>
+            {selectedObj.kind === 'rect' && (
+              <label className="space-y-0.5">
+                <span className="text-[10px] text-[#a1a1aa]">Eckenradius (px)</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={200}
+                  value={selectedObj.cornerRadius}
+                  onChange={(e) =>
+                    commitPropChange('Eckenradius', { cornerRadius: Math.max(0, Number(e.target.value) || 0) })
+                  }
+                  className="w-full bg-[#141416] border border-[#34343c] rounded-sm px-1.5 py-1 font-mono-tabular text-[#ececef]"
+                />
+              </label>
+            )}
+          </div>
+
+          {selectedObj.kind === 'text' && (
+            <label className="block space-y-0.5">
+              <span className="text-[10px] text-[#a1a1aa]">Textinhalt</span>
+              <input
+                type="text"
+                value={selectedObj.text ?? ''}
+                onChange={(e) => commitPropChange('Text bearbeiten', { text: e.target.value })}
+                className="w-full bg-[#141416] border border-[#34343c] rounded-sm px-2 py-1 text-[#ececef]"
+              />
+            </label>
+          )}
+        </section>
+      )}
+
       <section className="space-y-2">
         <h3 className="text-[11px] font-semibold text-[#ececef] pb-1 border-b border-[#34343c]">
           Dokument
@@ -41,20 +185,13 @@ export const PropertiesPanel: React.FC = () => {
           <div className="grid grid-cols-2 gap-y-1.5 text-[#a1a1aa]">
             <span>Bezeichnung</span>
             <span className="text-[#ececef] text-right truncate">{activeLayer.name}</span>
-            <span>Typ</span>
-            <span className="text-[#ececef] text-right capitalize">{activeLayer.type}</span>
+            <span>Ebenentyp</span>
+            <span className="text-[#ececef] text-right">
+              {activeLayer.type === 'vector' ? 'Vektorebene' : activeLayer.type === 'raster' ? 'Malebene' : activeLayer.type}
+            </span>
             <span>Position X / Y</span>
             <span className="font-mono-tabular text-[#ececef] text-right">
               {Math.round(activeLayer.transform.x)} / {Math.round(activeLayer.transform.y)} px
-            </span>
-            <span>Skalierung</span>
-            <span className="font-mono-tabular text-[#ececef] text-right">
-              {Math.round(activeLayer.transform.scaleX * 100)}% ×{' '}
-              {Math.round(activeLayer.transform.scaleY * 100)}%
-            </span>
-            <span>Rotation</span>
-            <span className="font-mono-tabular text-[#ececef] text-right">
-              {activeLayer.transform.rotationDeg}°
             </span>
             <span>Mischmodus</span>
             <span className="text-[#ececef] text-right">{activeLayer.blendMode}</span>

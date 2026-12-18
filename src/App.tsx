@@ -41,6 +41,30 @@ export const App: React.FC = () => {
         docStore.redo();
         return;
       }
+      if (mod && key === 's' && !e.shiftKey) {
+        e.preventDefault();
+        void docStore.exportActiveAsPxf();
+        uiStore.setStatusNotification('Projekt (.pxf) mit allen Ebenen lokal gespeichert.');
+        return;
+      }
+      if (mod && key === 'a') {
+        e.preventDefault();
+        if (activeDoc) {
+          docStore.setSelection({
+            shape: 'rect',
+            x: 0,
+            y: 0,
+            width: activeDoc.width,
+            height: activeDoc.height,
+          });
+        }
+        return;
+      }
+      if (mod && key === 'd') {
+        e.preventDefault();
+        docStore.clearSelection();
+        return;
+      }
       if (mod && key === 'n' && e.shiftKey) {
         e.preventDefault();
         docStore.addRasterLayer();
@@ -80,6 +104,19 @@ export const App: React.FC = () => {
         e.preventDefault();
         uiStore.zoomByFactor(0.8);
         return;
+      }
+
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (activeDoc?.selectedVectorObjectId) {
+          e.preventDefault();
+          docStore.deleteSelectedVectorObject();
+          return;
+        }
+        if (activeDoc?.selection) {
+          e.preventDefault();
+          docStore.deleteSelectionPixels();
+          return;
+        }
       }
 
       if (!mod && !e.altKey) {

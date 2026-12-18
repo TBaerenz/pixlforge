@@ -63,6 +63,7 @@ export const BLEND_MODE_OPTIONS: ReadonlyArray<{
 
 export type LayerType =
   | 'raster'
+  | 'vector'
   | 'adjustment'
   | 'text'
   | 'shape'
@@ -84,6 +85,40 @@ export interface LayerTransform {
   rotationDeg: number;
   skewX: number;
   skewY: number;
+}
+
+export interface VectorPoint {
+  x: number;
+  y: number;
+  inX?: number;
+  inY?: number;
+  outX?: number;
+  outY?: number;
+}
+
+export type VectorObjectKind = 'rect' | 'ellipse' | 'polygon' | 'path' | 'text';
+
+export interface VectorObject {
+  id: string;
+  name: string;
+  kind: VectorObjectKind;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  rotationDeg: number;
+  fill: string | null;
+  stroke: string | null;
+  strokeWidth: number;
+  opacity: number;
+  cornerRadius: number;
+  sides?: number;
+  points?: VectorPoint[];
+  closed?: boolean;
+  text?: string;
+  fontFamily?: string;
+  fontSize?: number;
+  fontWeight?: number;
 }
 
 export interface LayerMask {
@@ -135,7 +170,8 @@ export interface Layer {
   expanded?: boolean; // for group layers
   mask: LayerMask | null;
   styles: LayerStyles;
-  /** Monotonic revision incremented when pixel buffer changes */
+  vectorObjects?: VectorObject[];
+  /** Monotonic revision incremented when pixel/vector buffer changes */
   pixelRevision: number;
   /** Optional inline thumbnail data URL for the Layers panel */
   thumbnailDataUrl?: string;
@@ -151,11 +187,19 @@ export type DocumentColorProfile = 'sRGB' | 'Display P3' | 'Adobe RGB (Sim.)';
 
 export type BackgroundFillPreset = 'transparent' | 'white' | 'black' | 'custom';
 
-export interface SelectionRect {
+export type SelectionShape = 'rect' | 'ellipse' | 'polygon' | 'mask';
+
+export interface SelectionState {
+  shape: SelectionShape;
   x: number;
   y: number;
   width: number;
   height: number;
+  points?: Array<{ x: number; y: number }>;
+  /** Optional pixel mask (0 or 255 per pixel) for Magic Wand selections */
+  maskData?: Uint8Array;
+  maskWidth?: number;
+  maskHeight?: number;
 }
 
 export interface PixlDocument {
@@ -170,8 +214,9 @@ export interface PixlDocument {
   layers: Layer[]; // ordered bottom-to-top internally, rendered top-to-bottom in UI
   activeLayerId: string | null;
   selectedLayerIds: string[];
+  selectedVectorObjectId: string | null;
   guides: Guide[];
-  selection: SelectionRect | null;
+  selection: SelectionState | null;
   dirty: boolean;
   createdAt: number;
   updatedAt: number;
