@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="de" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self' blob: data:; worker-src 'self' blob:; connect-src 'self' blob: data:; media-src 'none'; object-src 'none'; base-uri 'self'; form-action 'none';"
+    />
+    <title>PixlForge</title>
+    <meta
+      name="description"
+      content="Professionelle, clientseitige WebGL2-Bildbearbeitungs-Suite (Zero-Backend & DSGVO-konform)"
+    />
+    <meta property="og:title" content="PixlForge" />
+    <meta
+      property="og:description"
+      content="Professionelle, clientseitige WebGL2-Bildbearbeitungs-Suite (Zero-Backend & DSGVO-konform)"
+    />
+  </head>
+  <body class="bg-[#141416] text-[#e4e4e7] antialiased overflow-hidden select-none">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

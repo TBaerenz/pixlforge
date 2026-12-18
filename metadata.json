@@ -1,0 +1,5 @@
+{
+  "name": "PixlForge",
+  "description": "Professionelle, clientseitige WebGL2-Bildbearbeitungs-Suite (Zero-Backend & DSGVO-konform)",
+  "requestFramePermissions": []
+}

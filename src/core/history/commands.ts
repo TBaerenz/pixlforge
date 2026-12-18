@@ -1,0 +1,305 @@
+import { sharedTextureManager } from '../engine/TextureManager';
+import type { HistoryCommand, Layer, PixlDocument } from '../../types';
+import { compressRgbaRle, decompressRgbaRle } from './HistoryManager';
+
+export type DocMutator = (fn: (doc: PixlDocument) => void) => void;
+
+function uid(): string {
+  return crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+}
+
+export class AddLayerCommand implements HistoryCommand {
+  readonly id = uid();
+  readonly label: string;
+  readonly toolId = 'layers';
+  readonly timestamp = Date.now();
+  private layerSnapshot: Layer;
+  private insertIndex: number;
+  private mutateDoc: DocMutator;
+  private initialPixels: ImageData | null;
+
+  constructor(
+    mutateDoc: DocMutator,
+    layer: Layer,
+    insertIndex: number,
+    initialPixels: ImageData | null = null,
+    label?: string
+  ) {
+    this.mutateDoc = mutateDoc;
+    this.layerSnapshot = structuredClone(layer);
+    this.insertIndex = insertIndex;
+    this.initialPixels = initialPixels;
+    this.label = label ?? `Neue Ebene: ${layer.name}`;
+  }
+
+  execute(): void {
+    const surface = sharedTextureManager.ensureSurface(this.layerSnapshot.id, this.initialPixels?.width ?? 1, this.initialPixels?.height ?? 1);
+    if (this.initialPixels) {
+      surface.ctx.putImageData(this.initialPixels, 0, 0);
+      sharedTextureManager.markDirty(this.layerSnapshot.id);
+    }
+    const thumb = sharedTextureManager.generateLayerThumbnail(this.layerSnapshot.id);
+    this.mutateDoc((doc) => {
+      if (surface.width !== doc.width || surface.height !== doc.height) {
+        sharedTextureManager.ensureSurface(this.layerSnapshot.id, doc.width, doc.height);
+      }
+      const idx = Math.max(0, Math.min(doc.layers.length, this.insertIndex));
+      const copy = structuredClone(this.layerSnapshot);
+      copy.thumbnailDataUrl = thumb;
+      doc.layers.splice(idx, 0, copy);
+      doc.activeLayerId = copy.id;
+      doc.selectedLayerIds = [copy.id];
+      doc.dirty = true;
+      doc.updatedAt = Date.now();
+    });
+  }
+
+  undo(): void {
+    this.mutateDoc((doc) => {
+      const idx = doc.layers.findIndex((l) => l.id === this.layerSnapshot.id);
+      if (idx !== -1) {
+        doc.layers.splice(idx, 1);
+        if (doc.activeLayerId === this.layerSnapshot.id) {
+          const fallback = doc.layers[Math.max(0, idx - 1)] ?? doc.layers[0] ?? null;
+          doc.activeLayerId = fallback ? fallback.id : null;
+          doc.selectedLayerIds = fallback ? [fallback.id] : [];
+        }
+        doc.dirty = true;
+        doc.updatedAt = Date.now();
+      }
+    });
+    sharedTextureManager.deleteLayer(this.layerSnapshot.id);
+  }
+
+  dispose(): void {
+    this.initialPixels = null;
+  }
+
+  byteSize(): number {
+    return (this.initialPixels?.data.byteLength ?? 0) + 1024;
+  }
+}
+
+export class DeleteLayerCommand implements HistoryCommand {
+  readonly id = uid();
+  readonly label: string;
+  readonly toolId = 'layers';
+  readonly timestamp = Date.now();
+  private layerSnapshot: Layer;
+  private originalIndex: number;
+  private packedPixels: Uint8Array | null = null;
+  private pixelWidth = 0;
+  private pixelHeight = 0;
+  private mutateDoc: DocMutator;
+
+  constructor(mutateDoc: DocMutator, layer: Layer, originalIndex: number) {
+    this.mutateDoc = mutateDoc;
+    this.layerSnapshot = structuredClone(layer);
+    this.originalIndex = originalIndex;
+    this.label = `Ebene löschen: ${layer.name}`;
+
+    const img = sharedTextureManager.cloneSurfaceData(layer.id);
+    if (img) {
+      this.pixelWidth = img.width;
+      this.pixelHeight = img.height;
+      this.packedPixels = compressRgbaRle(img.data);
+    }
+  }
+
+  execute(): void {
+    this.mutateDoc((doc) => {
+      const idx = doc.layers.findIndex((l) => l.id === this.layerSnapshot.id);
+      if (idx !== -1) {
+        doc.layers.splice(idx, 1);
+        const next = doc.layers[Math.min(idx, doc.layers.length - 1)] ?? null;
+        doc.activeLayerId = next ? next.id : null;
+        doc.selectedLayerIds = next ? [next.id] : [];
+        doc.dirty = true;
+        doc.updatedAt = Date.now();
+      }
+    });
+    sharedTextureManager.deleteLayer(this.layerSnapshot.id);
+  }
+
+  undo(): void {
+    if (this.packedPixels && this.pixelWidth > 0 && this.pixelHeight > 0) {
+      const raw = decompressRgbaRle(this.packedPixels, this.pixelWidth * this.pixelHeight * 4);
+      const imgData = new ImageData(new Uint8ClampedArray(raw), this.pixelWidth, this.pixelHeight);
+      sharedTextureManager.restoreSurfaceData(this.layerSnapshot.id, imgData);
+    }
+    this.mutateDoc((doc) => {
+      const idx = Math.max(0, Math.min(doc.layers.length, this.originalIndex));
+      doc.layers.splice(idx, 0, structuredClone(this.layerSnapshot));
+      doc.activeLayerId = this.layerSnapshot.id;
+      doc.selectedLayerIds = [this.layerSnapshot.id];
+      doc.dirty = true;
+      doc.updatedAt = Date.now();
+    });
+  }
+
+  dispose(): void {
+    this.packedPixels = null;
+  }
+
+  byteSize(): number {
+    return (this.packedPixels?.byteLength ?? 0) + 1024;
+  }
+}
+
+export class UpdateLayerCommand implements HistoryCommand {
+  readonly id = uid();
+  readonly label: string;
+  readonly toolId = 'layers';
+  readonly timestamp = Date.now();
+  private layerId: string;
+  private before: Partial<Layer>;
+  private after: Partial<Layer>;
+  private mutateDoc: DocMutator;
+
+  constructor(
+    mutateDoc: DocMutator,
+    layerId: string,
+    label: string,
+    before: Partial<Layer>,
+    after: Partial<Layer>
+  ) {
+    this.mutateDoc = mutateDoc;
+    this.layerId = layerId;
+    this.label = label;
+    this.before = structuredClone(before);
+    this.after = structuredClone(after);
+  }
+
+  execute(): void {
+    this.apply(this.after);
+  }
+
+  undo(): void {
+    this.apply(this.before);
+  }
+
+  private apply(patch: Partial<Layer>): void {
+    this.mutateDoc((doc) => {
+      const layer = doc.layers.find((l) => l.id === this.layerId);
+      if (layer) {
+        Object.assign(layer, structuredClone(patch));
+        doc.dirty = true;
+        doc.updatedAt = Date.now();
+      }
+    });
+  }
+}
+
+export class ReorderLayerCommand implements HistoryCommand {
+  readonly id = uid();
+  readonly label = 'Ebenenreihenfolge ändern';
+  readonly toolId = 'layers';
+  readonly timestamp = Date.now();
+  private fromIndex: number;
+  private toIndex: number;
+  private mutateDoc: DocMutator;
+
+  constructor(mutateDoc: DocMutator, fromIndex: number, toIndex: number) {
+    this.mutateDoc = mutateDoc;
+    this.fromIndex = fromIndex;
+    this.toIndex = toIndex;
+  }
+
+  execute(): void {
+    this.move(this.fromIndex, this.toIndex);
+  }
+
+  undo(): void {
+    this.move(this.toIndex, this.fromIndex);
+  }
+
+  private move(from: number, to: number): void {
+    this.mutateDoc((doc) => {
+      if (from < 0 || from >= doc.layers.length || to < 0 || to >= doc.layers.length) return;
+      const [item] = doc.layers.splice(from, 1);
+      if (!item) return;
+      doc.layers.splice(to, 0, item);
+      doc.dirty = true;
+      doc.updatedAt = Date.now();
+    });
+  }
+}
+
+/**
+ * Compressed pixel-snapshot command for raster strokes (Brush / Eraser).
+ */
+export class RasterStrokeCommand implements HistoryCommand {
+  readonly id = uid();
+  readonly label: string;
+  readonly toolId: string;
+  readonly timestamp = Date.now();
+  private layerId: string;
+  private width: number;
+  private height: number;
+  private beforePacked: Uint8Array | null;
+  private afterPacked: Uint8Array | null;
+  private mutateDoc: DocMutator;
+  private isFirstExecution = true;
+
+  constructor(
+    mutateDoc: DocMutator,
+    layerId: string,
+    label: string,
+    toolId: string,
+    beforeImage: ImageData,
+    afterImage: ImageData
+  ) {
+    this.mutateDoc = mutateDoc;
+    this.layerId = layerId;
+    this.label = label;
+    this.toolId = toolId;
+    this.width = beforeImage.width;
+    this.height = beforeImage.height;
+    this.beforePacked = compressRgbaRle(beforeImage.data);
+    this.afterPacked = compressRgbaRle(afterImage.data);
+  }
+
+  execute(): void {
+    // On initial commit the surface already holds the stroke pixels; just update metadata/thumbnail.
+    if (this.isFirstExecution) {
+      this.isFirstExecution = false;
+      this.syncMeta();
+      return;
+    }
+    if (!this.afterPacked) return;
+    const raw = decompressRgbaRle(this.afterPacked, this.width * this.height * 4);
+    const img = new ImageData(new Uint8ClampedArray(raw), this.width, this.height);
+    sharedTextureManager.restoreSurfaceData(this.layerId, img);
+    this.syncMeta();
+  }
+
+  undo(): void {
+    if (!this.beforePacked) return;
+    const raw = decompressRgbaRle(this.beforePacked, this.width * this.height * 4);
+    const img = new ImageData(new Uint8ClampedArray(raw), this.width, this.height);
+    sharedTextureManager.restoreSurfaceData(this.layerId, img);
+    this.syncMeta();
+  }
+
+  private syncMeta(): void {
+    const thumb = sharedTextureManager.generateLayerThumbnail(this.layerId);
+    this.mutateDoc((doc) => {
+      const layer = doc.layers.find((l) => l.id === this.layerId);
+      if (layer) {
+        layer.pixelRevision += 1;
+        layer.thumbnailDataUrl = thumb;
+      }
+      doc.dirty = true;
+      doc.updatedAt = Date.now();
+    });
+  }
+
+  dispose(): void {
+    this.beforePacked = null;
+    this.afterPacked = null;
+  }
+
+  byteSize(): number {
+    return (this.beforePacked?.byteLength ?? 0) + (this.afterPacked?.byteLength ?? 0);
+  }
+}

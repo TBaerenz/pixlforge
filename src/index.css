@@ -1,0 +1,76 @@
+@import "tailwindcss";
+
+:root {
+  --pf-bg-canvas: #141416;
+  --pf-bg-shell: #1b1b1f;
+  --pf-bg-panel: #212126;
+  --pf-bg-elevated: #2a2a30;
+  --pf-bg-hover: #32323a;
+  --pf-border: #34343c;
+  --pf-border-strong: #464652;
+  --pf-text-primary: #ececef;
+  --pf-text-secondary: #a1a1aa;
+  --pf-text-muted: #71717a;
+  --pf-accent: #3b82f6;
+  --pf-accent-hover: #2563eb;
+  --pf-font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --pf-font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  font-family: var(--pf-font-sans);
+  font-size: 12px;
+  line-height: 1.4;
+  background-color: var(--pf-bg-canvas);
+  color: var(--pf-text-primary);
+}
+
+.font-mono-tabular {
+  font-family: var(--pf-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Crisp Studio Scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--pf-bg-shell);
+}
+
+::-webkit-scrollbar-thumb {
+  background: #3d3d46;
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #52525e;
+}
+
+/* Transparency checkerboard for thumbnails */
+.pf-checkerboard-sm {
+  background-color: #2a2a2e;
+  background-image:
+    linear-gradient(45deg, #3a3a40 25%, transparent 25%),
+    linear-gradient(-45deg, #3a3a40 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #3a3a40 75%),
+    linear-gradient(-45deg, transparent 75%, #3a3a40 75%);
+  background-size: 8px 8px;
+  background-position: 0 0, 0 4px, 4px -4px, -4px 0;
+}

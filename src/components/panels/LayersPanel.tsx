@@ -1,0 +1,291 @@
+import React, { useState } from 'react';
+import * as Slider from '@radix-ui/react-slider';
+import {
+  ArrowDown,
+  ArrowUp,
+  Copy,
+  Eye,
+  EyeOff,
+  FolderPlus,
+  Lock,
+  Plus,
+  Search,
+  Trash2,
+} from 'lucide-react';
+import { BLEND_MODE_OPTIONS, type BlendMode } from '../../types';
+import { useDocumentStore } from '../../store/documentStore';
+
+export const LayersPanel: React.FC = () => {
+  const [filterText, setFilterText] = useState('');
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [draftName, setDraftName] = useState('');
+
+  const activeDoc = useDocumentStore((s) =>
+    s.documents.find((d) => d.id === s.activeDocumentId)
+  );
+  const setActiveLayer = useDocumentStore((s) => s.setActiveLayer);
+  const addRasterLayer = useDocumentStore((s) => s.addRasterLayer);
+  const addGroupLayer = useDocumentStore((s) => s.addGroupLayer);
+  const duplicateActiveLayer = useDocumentStore((s) => s.duplicateActiveLayer);
+  const deleteActiveLayer = useDocumentStore((s) => s.deleteActiveLayer);
+  const toggleLayerVisibility = useDocumentStore((s) => s.toggleLayerVisibility);
+  const toggleLayerLock = useDocumentStore((s) => s.toggleLayerLock);
+  const setLayerBlendMode = useDocumentStore((s) => s.setLayerBlendMode);
+  const setLayerOpacity = useDocumentStore((s) => s.setLayerOpacity);
+  const setLayerFillOpacity = useDocumentStore((s) => s.setLayerFillOpacity);
+  const renameLayer = useDocumentStore((s) => s.renameLayer);
+  const moveLayerOrder = useDocumentStore((s) => s.moveLayerOrder);
+
+  if (!activeDoc) return null;
+
+  const activeLayer = activeDoc.layers.find((l) => l.id === activeDoc.activeLayerId) ?? null;
+  const displayLayers = [...activeDoc.layers]
+    .reverse()
+    .filter((l) => !filterText.trim() || l.name.toLowerCase().includes(filterText.trim().toLowerCase()));
+
+  const commitRename = (layerId: string) => {
+    if (draftName.trim()) {
+      renameLayer(layerId, draftName);
+    }
+    setEditingId(null);
+  };
+
+  return (
+    <div className="flex flex-col h-full">
+      {/* Blend Mode + Opacity + Fill Controls */}
+      <div className="p-2.5 border-b border-[#34343c] space-y-2.5 bg-[#212126]">
+        <div className="flex items-center gap-2">
+          <select
+            aria-label="Mischmodus"
+            disabled={!activeLayer}
+            value={activeLayer?.blendMode ?? 'normal'}
+            onChange={(e) => activeLayer && setLayerBlendMode(activeLayer.id, e.target.value as BlendMode)}
+            className="flex-1 bg-[#2a2a30] border border-[#3a3a44] rounded-sm px-2 py-1 text-[11px] text-[#ececef] outline-none focus:border-[#3b82f6] cursor-pointer"
+          >
+            {BLEND_MODE_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+
+          <button
+            type="button"
+            disabled={!activeLayer}
+            onClick={() => activeLayer && toggleLayerLock(activeLayer.id, 'all')}
+            title="Ebene sperren"
+            className={`p-1.5 rounded-sm border transition-colors cursor-pointer ${
+              activeLayer?.locked.all
+                ? 'bg-[#3b82f6]/20 border-[#3b82f6] text-[#93c5fd]'
+                : 'bg-[#2a2a30] border-[#3a3a44] text-[#a1a1aa] hover:text-white'
+            }`}
+          >
+            <Lock className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3">
+          <div className="space-y-1">
+            <div className="flex justify-between text-[10px] text-[#a1a1aa]">
+              <span>Deckkraft</span>
+              <span className="font-mono-tabular text-[#e4e4e7]">
+                {Math.round((activeLayer?.opacity ?? 1) * 100)}%
+              </span>
+            </div>
+            <Slider.Root
+              disabled={!activeLayer}
+              value={[Math.round((activeLayer?.opacity ?? 1) * 100)]}
+              min={0}
+              max={100}
+              step={1}
+              onValueChange={(vals) => {
+                const v = vals[0];
+                if (activeLayer && v !== undefined) setLayerOpacity(activeLayer.id, v / 100);
+              }}
+              className="relative flex items-center select-none touch-none w-full h-3.5 cursor-pointer"
+            >
+              <Slider.Track className="bg-[#34343c] relative grow rounded-full h-[3px]">
+                <Slider.Range className="absolute bg-[#3b82f6] rounded-full h-full" />
+              </Slider.Track>
+              <Slider.Thumb className="block w-2.5 h-2.5 bg-[#ececef] rounded-full focus:outline-none" />
+            </Slider.Root>
+          </div>
+
+          <div className="space-y-1">
+            <div className="flex justify-between text-[10px] text-[#a1a1aa]">
+              <span>Fläche</span>
+              <span className="font-mono-tabular text-[#e4e4e7]">
+                {Math.round((activeLayer?.fillOpacity ?? 1) * 100)}%
+              </span>
+            </div>
+            <Slider.Root
+              disabled={!activeLayer}
+              value={[Math.round((activeLayer?.fillOpacity ?? 1) * 100)]}
+              min={0}
+              max={100}
+              step={1}
+              onValueChange={(vals) => {
+                const v = vals[0];
+                if (activeLayer && v !== undefined) setLayerFillOpacity(activeLayer.id, v / 100);
+              }}
+              className="relative flex items-center select-none touch-none w-full h-3.5 cursor-pointer"
+            >
+              <Slider.Track className="bg-[#34343c] relative grow rounded-full h-[3px]">
+                <Slider.Range className="absolute bg-[#3b82f6] rounded-full h-full" />
+              </Slider.Track>
+              <Slider.Thumb className="block w-2.5 h-2.5 bg-[#ececef] rounded-full focus:outline-none" />
+            </Slider.Root>
+          </div>
+        </div>
+
+        {/* Layer Search */}
+        <div className="relative">
+          <Search className="w-3.5 h-3.5 text-[#71717a] absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="text"
+            value={filterText}
+            onChange={(e) => setFilterText(e.target.value)}
+            placeholder="Ebenen filtern..."
+            className="w-full bg-[#1b1b1f] border border-[#34343c] rounded-sm pl-7 pr-2 py-1 text-[11px] text-[#e4e4e7] placeholder:text-[#71717a] outline-none focus:border-[#3b82f6]"
+          />
+        </div>
+      </div>
+
+      {/* Layer Stack */}
+      <div className="flex-1 overflow-y-auto divide-y divide-[#2a2a30]">
+        {displayLayers.map((layer) => {
+          const isSelected = layer.id === activeDoc.activeLayerId;
+          return (
+            <div
+              key={layer.id}
+              onClick={() => setActiveLayer(layer.id)}
+              onDoubleClick={() => {
+                setEditingId(layer.id);
+                setDraftName(layer.name);
+              }}
+              className={`flex items-center gap-2 px-2 py-1.5 cursor-pointer transition-colors ${
+                isSelected
+                  ? 'bg-[#3b82f6]/20 text-white'
+                  : 'hover:bg-[#2a2a30] text-[#d4d4d8]'
+              }`}
+            >
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleLayerVisibility(layer.id);
+                }}
+                aria-label={layer.visible ? 'Ebene ausblenden' : 'Ebene einblenden'}
+                className="p-1 text-[#a1a1aa] hover:text-white cursor-pointer shrink-0"
+              >
+                {layer.visible ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5 opacity-45" />}
+              </button>
+
+              <div className="w-8 h-8 rounded-[2px] border border-[#464652] pf-checkerboard-sm overflow-hidden flex items-center justify-center shrink-0">
+                {layer.thumbnailDataUrl ? (
+                  <img
+                    src={layer.thumbnailDataUrl}
+                    alt={layer.name}
+                    className="w-full h-full object-contain"
+                  />
+                ) : (
+                  <span className="text-[9px] font-mono-tabular text-[#71717a]">
+                    {layer.type === 'group' ? 'GRP' : 'PX'}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex-1 min-w-0">
+                {editingId === layer.id ? (
+                  <input
+                    autoFocus
+                    value={draftName}
+                    onChange={(e) => setDraftName(e.target.value)}
+                    onBlur={() => commitRename(layer.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') commitRename(layer.id);
+                      if (e.key === 'Escape') setEditingId(null);
+                    }}
+                    onClick={(e) => e.stopPropagation()}
+                    className="w-full bg-[#141416] border border-[#3b82f6] rounded-sm px-1.5 py-0.5 text-[11px] text-white outline-none"
+                  />
+                ) : (
+                  <>
+                    <div className="text-[11px] font-medium truncate">{layer.name}</div>
+                    <div className="text-[10px] text-[#71717a] flex items-center gap-1.5 font-mono-tabular">
+                      <span>{layer.blendMode}</span>
+                      <span>·</span>
+                      <span>{Math.round(layer.opacity * 100)}%</span>
+                    </div>
+                  </>
+                )}
+              </div>
+
+              {layer.locked.all && <Lock className="w-3 h-3 text-[#71717a] shrink-0" />}
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Bottom Layer Actions */}
+      <div className="h-8 bg-[#1b1b1f] border-t border-[#34343c] px-2 flex items-center justify-between shrink-0">
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            disabled={!activeLayer}
+            onClick={() => activeLayer && moveLayerOrder(activeLayer.id, 'up')}
+            title="Ebene nach oben"
+            className="p-1 text-[#a1a1aa] hover:text-white hover:bg-[#2a2a30] rounded-sm disabled:opacity-35 cursor-pointer"
+          >
+            <ArrowUp className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            disabled={!activeLayer}
+            onClick={() => activeLayer && moveLayerOrder(activeLayer.id, 'down')}
+            title="Ebene nach unten"
+            className="p-1 text-[#a1a1aa] hover:text-white hover:bg-[#2a2a30] rounded-sm disabled:opacity-35 cursor-pointer"
+          >
+            <ArrowDown className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => addGroupLayer()}
+            title="Neue Gruppe"
+            className="p-1 text-[#a1a1aa] hover:text-white hover:bg-[#2a2a30] rounded-sm cursor-pointer"
+          >
+            <FolderPlus className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => duplicateActiveLayer()}
+            title="Aktive Ebene duplizieren"
+            className="p-1 text-[#a1a1aa] hover:text-white hover:bg-[#2a2a30] rounded-sm cursor-pointer"
+          >
+            <Copy className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => addRasterLayer()}
+            title="Neue Ebene"
+            className="p-1 text-[#a1a1aa] hover:text-white hover:bg-[#2a2a30] rounded-sm cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            disabled={activeDoc.layers.length <= 1}
+            onClick={() => deleteActiveLayer()}
+            title="Ebene löschen"
+            className="p-1 text-[#a1a1aa] hover:text-[#f87171] hover:bg-[#2a2a30] rounded-sm disabled:opacity-35 cursor-pointer"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
