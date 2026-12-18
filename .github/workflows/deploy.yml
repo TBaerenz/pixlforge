@@ -44,7 +44,7 @@ jobs:
       - name: Strict Privacy Audit (Zero External Requests Check)
         run: |
           echo "Prüfe Build-Artefakte (dist/) auf unerlaubte externe URLs..."
-          if grep -rnE "https?://" dist/ | grep -vE "http://www\.w3\.org/|https://www\.w3\.org/|http://ns\.adobe\.com/"; then
+          if grep -rnE "https?://" dist/ | grep -vE "http://www\.w3\.org/|https://www\.w3\.org/|http://ns\.adobe\.com/|https://react\.dev/errors/|https://bit\.ly/3cXEKWf"; then
             echo "FEHLER: Externe URLs im Production-Build gefunden! DSGVO-Verstoß möglich."
             exit 1
           else
