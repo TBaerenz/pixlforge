@@ -9,6 +9,7 @@ import {
   applySelectionClip,
   applySmudgeDab,
   floodFillSurface,
+  isPointInSelection,
   magicWandSelect,
 } from '../../core/engine/rasterOps';
 import { getVectorObjectBounds, hitTestVectorObject } from '../../core/engine/vectorRenderer';
@@ -21,6 +22,43 @@ import { useUIStore } from '../../store/uiStore';
 import { Rulers } from './Rulers';
 import type { HistogramData } from '../../core/workers/histogramWorker';
 import type { SelectionState, VectorObject, VectorPoint } from '../../types';
+
+function shiftSelectionState(
+  sel: SelectionState,
+  dx: number,
+  dy: number,
+  shiftMaskData = false
+): SelectionState {
+  const next: SelectionState = {
+    ...sel,
+    x: Math.round(sel.x + dx),
+    y: Math.round(sel.y + dy),
+    points: sel.points
+      ? sel.points.map((p) => ({ x: p.x + dx, y: p.y + dy }))
+      : undefined,
+  };
+  if (shiftMaskData && sel.shape === 'mask' && sel.maskData && sel.maskWidth && sel.maskHeight) {
+    const w = sel.maskWidth;
+    const h = sel.maskHeight;
+    const out = new Uint8Array(w * h);
+    const ox = Math.round(dx);
+    const oy = Math.round(dy);
+    for (let y = 0; y < h; y++) {
+      const ny = y + oy;
+      if (ny < 0 || ny >= h) continue;
+      for (let x = 0; x < w; x++) {
+        const val = sel.maskData[y * w + x] ?? 0;
+        if (val === 0) continue;
+        const nx = x + ox;
+        if (nx >= 0 && nx < w) {
+          out[ny * w + nx] = val;
+        }
+      }
+    }
+    next.maskData = out;
+  }
+  return next;
+}
 
 function stampBrushDab(
   ctx: CanvasRenderingContext2D,
@@ -75,6 +113,7 @@ export const Viewport: React.FC = () => {
   const renderNonce = useDocumentStore((s) => s.renderNonce);
   const setActiveDocument = useDocumentStore((s) => s.setActiveDocument);
   const closeDocument = useDocumentStore((s) => s.closeDocument);
+  const setActiveLayer = useDocumentStore((s) => s.setActiveLayer);
   const moveLayerPosition = useDocumentStore((s) => s.moveLayerPosition);
   const commitRasterStroke = useDocumentStore((s) => s.commitRasterStroke);
   const addVectorLayer = useDocumentStore((s) => s.addVectorLayer);
@@ -83,6 +122,11 @@ export const Viewport: React.FC = () => {
   const updateVectorObjectLive = useDocumentStore((s) => s.updateVectorObjectLive);
   const commitVectorObjectsChange = useDocumentStore((s) => s.commitVectorObjectsChange);
   const setSelection = useDocumentStore((s) => s.setSelection);
+  const clearSelection = useDocumentStore((s) => s.clearSelection);
+  const invertSelection = useDocumentStore((s) => s.invertSelection);
+  const fillSelection = useDocumentStore((s) => s.fillSelection);
+  const copySelectionToNewLayer = useDocumentStore((s) => s.copySelectionToNewLayer);
+  const deleteSelectionPixels = useDocumentStore((s) => s.deleteSelectionPixels);
   const cropDocument = useDocumentStore((s) => s.cropDocument);
   const addGuide = useDocumentStore((s) => s.addGuide);
 
@@ -140,6 +184,8 @@ export const Viewport: React.FC = () => {
 
   const activeDoc = documents.find((d) => d.id === activeDocumentId);
 
+  const [isDraggingSelection, setIsDraggingSelection] = useState(false);
+
   const interactionRef = useRef<{
     mode:
       | 'none'
@@ -149,6 +195,8 @@ export const Viewport: React.FC = () => {
       | 'move-layer'
       | 'move-vector'
       | 'resize-vector'
+      | 'move-selection'
+      | 'move-selection-pixels'
       | 'marquee'
       | 'lasso'
       | 'crop'
@@ -167,6 +215,9 @@ export const Viewport: React.FC = () => {
     beforeSelectedVectorId?: string | null;
     origVecBounds?: { x: number; y: number; width: number; height: number };
     beforeImage?: ImageData | null;
+    origSelection?: SelectionState | null;
+    cutBaseCanvas?: HTMLCanvasElement | null;
+    floatingCanvas?: HTMLCanvasElement | null;
     moveAccumX: number;
     moveAccumY: number;
     samples: StrokeSample[];
@@ -442,6 +493,30 @@ export const Viewport: React.FC = () => {
     return null;
   };
 
+  // Helper: find a visible non-background raster layer with opaque pixels at (docX, docY)
+  const findRasterLayerWithPixelAt = (docX: number, docY: number) => {
+    if (!activeDoc) return null;
+    const candidates = moveAutoSelect
+      ? [...activeDoc.layers].reverse()
+      : activeDoc.layers.filter((l) => l.id === activeDoc.activeLayerId);
+
+    for (const layer of candidates) {
+      if (!layer.visible || layer.type !== 'raster') continue;
+      if (layer.name === 'Hintergrund') continue;
+      if (layer.locked.all || layer.locked.position) continue;
+      const surf = sharedTextureManager.getSurface(layer.id);
+      if (!surf) continue;
+      const lx = Math.floor(docX - layer.transform.x);
+      const ly = Math.floor(docY - layer.transform.y);
+      if (lx < 0 || ly < 0 || lx >= surf.width || ly >= surf.height) continue;
+      const alpha = surf.ctx.getImageData(lx, ly, 1, 1).data[3] ?? 0;
+      if (alpha > 10) {
+        return layer;
+      }
+    }
+    return null;
+  };
+
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!activeDoc) return;
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -461,11 +536,6 @@ export const Viewport: React.FC = () => {
         samples: [],
         lassoPts: [],
       };
-      return;
-    }
-
-    if (activeTool === 'zoom') {
-      zoomByFactor(e.altKey ? 0.8 : 1.25, coords.cssX, coords.cssY);
       return;
     }
 
@@ -523,7 +593,126 @@ export const Viewport: React.FC = () => {
         selectVectorObject(activeDoc.activeLayerId, null);
       }
 
-      if (activeDoc.activeLayerId) {
+      // Clicking inside an active selection with Move tool moves the selected pixels (or selection)
+      if (activeDoc.selection && isPointInSelection(activeDoc.selection, coords.x, coords.y)) {
+        const activeLayer = activeDoc.layers.find((l) => l.id === activeDoc.activeLayerId);
+        if (
+          activeLayer &&
+          activeLayer.type === 'raster' &&
+          !activeLayer.locked.all &&
+          !activeLayer.locked.position &&
+          !activeLayer.locked.imagePixels
+        ) {
+          const surf = sharedTextureManager.getSurface(activeLayer.id);
+          const beforeImg = sharedTextureManager.cloneSurfaceData(activeLayer.id);
+          if (surf && beforeImg) {
+            const localSel = shiftSelectionState(
+              activeDoc.selection,
+              -activeLayer.transform.x,
+              -activeLayer.transform.y
+            );
+
+            const cutBase = document.createElement('canvas');
+            cutBase.width = surf.width;
+            cutBase.height = surf.height;
+            const cutCtx = cutBase.getContext('2d')!;
+            cutCtx.drawImage(surf.canvas, 0, 0);
+
+            const floating = document.createElement('canvas');
+            floating.width = surf.width;
+            floating.height = surf.height;
+            const floatCtx = floating.getContext('2d')!;
+
+            if (
+              activeDoc.selection.shape === 'mask' &&
+              activeDoc.selection.maskData &&
+              activeDoc.selection.maskWidth &&
+              activeDoc.selection.maskHeight
+            ) {
+              const mask = activeDoc.selection.maskData;
+              const mw = activeDoc.selection.maskWidth;
+              const mh = activeDoc.selection.maskHeight;
+              const baseImg = cutCtx.getImageData(0, 0, surf.width, surf.height);
+              const floatImg = floatCtx.createImageData(surf.width, surf.height);
+              const ox = Math.round(activeLayer.transform.x);
+              const oy = Math.round(activeLayer.transform.y);
+              for (let y = 0; y < surf.height; y++) {
+                const my = y + oy;
+                if (my < 0 || my >= mh) continue;
+                for (let x = 0; x < surf.width; x++) {
+                  const mx = x + ox;
+                  if (mx < 0 || mx >= mw) continue;
+                  if ((mask[my * mw + mx] ?? 0) > 127) {
+                    const idx = (y * surf.width + x) * 4;
+                    floatImg.data[idx] = baseImg.data[idx]!;
+                    floatImg.data[idx + 1] = baseImg.data[idx + 1]!;
+                    floatImg.data[idx + 2] = baseImg.data[idx + 2]!;
+                    floatImg.data[idx + 3] = baseImg.data[idx + 3]!;
+                    baseImg.data[idx + 3] = 0;
+                  }
+                }
+              }
+              cutCtx.putImageData(baseImg, 0, 0);
+              floatCtx.putImageData(floatImg, 0, 0);
+            } else {
+              cutCtx.save();
+              applySelectionClip(cutCtx, localSel);
+              cutCtx.clearRect(0, 0, surf.width, surf.height);
+              cutCtx.restore();
+
+              floatCtx.save();
+              applySelectionClip(floatCtx, localSel);
+              floatCtx.drawImage(surf.canvas, 0, 0);
+              floatCtx.restore();
+            }
+
+            setIsDraggingSelection(true);
+            interactionRef.current = {
+              mode: 'move-selection-pixels',
+              startClientX: e.clientX,
+              startClientY: e.clientY,
+              startDocX: coords.x,
+              startDocY: coords.y,
+              startPanX: 0,
+              startPanY: 0,
+              layerId: activeLayer.id,
+              beforeImage: beforeImg,
+              origSelection: structuredClone(activeDoc.selection),
+              cutBaseCanvas: cutBase,
+              floatingCanvas: floating,
+              moveAccumX: 0,
+              moveAccumY: 0,
+              samples: [],
+              lassoPts: [],
+            };
+            return;
+          }
+        }
+
+        setIsDraggingSelection(true);
+        interactionRef.current = {
+          mode: 'move-selection',
+          startClientX: e.clientX,
+          startClientY: e.clientY,
+          startDocX: coords.x,
+          startDocY: coords.y,
+          startPanX: 0,
+          startPanY: 0,
+          origSelection: structuredClone(activeDoc.selection),
+          moveAccumX: 0,
+          moveAccumY: 0,
+          samples: [],
+          lassoPts: [],
+        };
+        return;
+      }
+
+      // Only move a raster layer if the user actually clicked on painted pixels of a non-background layer
+      const hitRaster = findRasterLayerWithPixelAt(coords.x, coords.y);
+      if (hitRaster) {
+        if (moveAutoSelect && hitRaster.id !== activeDoc.activeLayerId) {
+          setActiveLayer(hitRaster.id);
+        }
         interactionRef.current = {
           mode: 'move-layer',
           startClientX: e.clientX,
@@ -532,17 +721,37 @@ export const Viewport: React.FC = () => {
           startDocY: coords.y,
           startPanX: 0,
           startPanY: 0,
-          layerId: activeDoc.activeLayerId,
+          layerId: hitRaster.id,
           moveAccumX: 0,
           moveAccumY: 0,
           samples: [],
           lassoPts: [],
         };
       }
+      // Clicked on empty transparent space or background -> intentionally do nothing
       return;
     }
 
     if (activeTool === 'marquee-rect' || activeTool === 'marquee-ellipse') {
+      if (!e.shiftKey && !e.altKey && activeDoc.selection && isPointInSelection(activeDoc.selection, coords.x, coords.y)) {
+        setIsDraggingSelection(true);
+        interactionRef.current = {
+          mode: 'move-selection',
+          startClientX: e.clientX,
+          startClientY: e.clientY,
+          startDocX: coords.x,
+          startDocY: coords.y,
+          startPanX: 0,
+          startPanY: 0,
+          origSelection: structuredClone(activeDoc.selection),
+          moveAccumX: 0,
+          moveAccumY: 0,
+          samples: [],
+          lassoPts: [],
+        };
+        return;
+      }
+      setIsDraggingSelection(true);
       interactionRef.current = {
         mode: 'marquee',
         startClientX: e.clientX,
@@ -561,6 +770,25 @@ export const Viewport: React.FC = () => {
     }
 
     if (activeTool === 'lasso') {
+      if (!e.shiftKey && !e.altKey && activeDoc.selection && isPointInSelection(activeDoc.selection, coords.x, coords.y)) {
+        setIsDraggingSelection(true);
+        interactionRef.current = {
+          mode: 'move-selection',
+          startClientX: e.clientX,
+          startClientY: e.clientY,
+          startDocX: coords.x,
+          startDocY: coords.y,
+          startPanX: 0,
+          startPanY: 0,
+          origSelection: structuredClone(activeDoc.selection),
+          moveAccumX: 0,
+          moveAccumY: 0,
+          samples: [],
+          lassoPts: [],
+        };
+        return;
+      }
+      setIsDraggingSelection(true);
       const pts = [{ x: coords.x, y: coords.y }];
       interactionRef.current = {
         mode: 'lasso',
@@ -868,6 +1096,34 @@ export const Viewport: React.FC = () => {
       return;
     }
 
+    if (inter.mode === 'move-selection' && inter.origSelection) {
+      const dx = Math.round(coords.x - inter.startDocX);
+      const dy = Math.round(coords.y - inter.startDocY);
+      setSelection(shiftSelectionState(inter.origSelection, dx, dy, false));
+      return;
+    }
+
+    if (
+      inter.mode === 'move-selection-pixels' &&
+      inter.layerId &&
+      inter.origSelection &&
+      inter.cutBaseCanvas &&
+      inter.floatingCanvas
+    ) {
+      const dx = Math.round(coords.x - inter.startDocX);
+      const dy = Math.round(coords.y - inter.startDocY);
+      const surf = sharedTextureManager.getSurface(inter.layerId);
+      if (surf) {
+        surf.ctx.clearRect(0, 0, surf.width, surf.height);
+        surf.ctx.drawImage(inter.cutBaseCanvas, 0, 0);
+        surf.ctx.drawImage(inter.floatingCanvas, dx, dy);
+        sharedTextureManager.markDirty(inter.layerId);
+        compositorRef.current?.requestRender();
+      }
+      setSelection(shiftSelectionState(inter.origSelection, dx, dy, false));
+      return;
+    }
+
     if (inter.mode === 'move-layer' && inter.layerId) {
       const dxDoc = (e.clientX - inter.startClientX) / viewport.zoom;
       const dyDoc = (e.clientY - inter.startClientY) / viewport.zoom;
@@ -968,7 +1224,7 @@ export const Viewport: React.FC = () => {
     }
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (e?: React.PointerEvent<HTMLElement>) => {
     const inter = interactionRef.current;
 
     if ((inter.mode === 'brush' || inter.mode === 'retouch') && inter.layerId && inter.beforeImage) {
@@ -976,6 +1232,31 @@ export const Viewport: React.FC = () => {
       if (afterImage) {
         const label = TOOL_BY_ID[activeTool].label;
         commitRasterStroke(inter.layerId, label, activeTool, inter.beforeImage, afterImage);
+      }
+    } else if (inter.mode === 'move-selection' && inter.origSelection) {
+      const clientDist = e
+        ? Math.hypot(e.clientX - inter.startClientX, e.clientY - inter.startClientY)
+        : 10;
+      if (clientDist < 3 && activeTool !== 'move') {
+        setSelection(null);
+      } else if (inter.origSelection.shape === 'mask' && e) {
+        const coords = screenToDoc(e.clientX, e.clientY);
+        const dx = Math.round(coords.x - inter.startDocX);
+        const dy = Math.round(coords.y - inter.startDocY);
+        setSelection(shiftSelectionState(inter.origSelection, dx, dy, true));
+      }
+    } else if (inter.mode === 'move-selection-pixels' && inter.layerId && inter.beforeImage && inter.origSelection) {
+      const coords = e ? screenToDoc(e.clientX, e.clientY) : { x: inter.startDocX, y: inter.startDocY };
+      const dx = Math.round(coords.x - inter.startDocX);
+      const dy = Math.round(coords.y - inter.startDocY);
+      if (Math.abs(dx) > 0 || Math.abs(dy) > 0) {
+        const afterImage = sharedTextureManager.cloneSurfaceData(inter.layerId);
+        if (afterImage) {
+          commitRasterStroke(inter.layerId, 'Auswahl verschieben', 'move', inter.beforeImage, afterImage);
+        }
+        if (inter.origSelection.shape === 'mask') {
+          setSelection(shiftSelectionState(inter.origSelection, dx, dy, true));
+        }
       }
     } else if (
       inter.mode === 'move-layer' &&
@@ -1117,8 +1398,12 @@ export const Viewport: React.FC = () => {
       setDragBox(null);
     }
 
+    setIsDraggingSelection(false);
     interactionRef.current.mode = 'none';
     interactionRef.current.beforeImage = null;
+    interactionRef.current.origSelection = null;
+    interactionRef.current.cutBaseCanvas = null;
+    interactionRef.current.floatingCanvas = null;
     interactionRef.current.beforeVectorObjects = undefined;
     interactionRef.current.samples = [];
   };
@@ -1401,6 +1686,73 @@ export const Viewport: React.FC = () => {
             )}
           </svg>
         )}
+
+        {/* Floating Selection Action Bar (shown right next to the selection when finished drawing) */}
+        {activeDoc?.selection && !isDraggingSelection && !dragBox && lassoPreview.length === 0 && (() => {
+          const sel = activeDoc.selection;
+          const left = Math.max(8, Math.min(viewportSize.width - 390, docLeftScreen + sel.x * viewport.zoom));
+          const rawTop = docTopScreen + (sel.y + sel.height) * viewport.zoom + 8;
+          const top =
+            rawTop + 36 > viewportSize.height
+              ? Math.max(8, docTopScreen + sel.y * viewport.zoom - 36)
+              : Math.max(8, rawTop);
+          return (
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              style={{ left: `${left}px`, top: `${top}px` }}
+              className="absolute z-20 flex items-center gap-1 bg-[#1b1b1f]/95 border border-[#3a3a44] rounded-md px-1.5 py-1 shadow-2xl"
+            >
+              <button
+                type="button"
+                onClick={() => fillSelection(foregroundColor)}
+                className="px-2 py-0.5 text-[11px] bg-[#2a2a30] hover:bg-[#3b82f6] text-[#ececef] hover:text-white rounded-sm cursor-pointer whitespace-nowrap"
+              >
+                Füllen
+              </button>
+              <button
+                type="button"
+                onClick={copySelectionToNewLayer}
+                className="px-2 py-0.5 text-[11px] bg-[#2a2a30] hover:bg-[#3b82f6] text-[#ececef] hover:text-white rounded-sm cursor-pointer whitespace-nowrap"
+              >
+                Auf neue Ebene
+              </button>
+              <button
+                type="button"
+                onClick={invertSelection}
+                className="px-2 py-0.5 text-[11px] bg-[#2a2a30] hover:bg-[#3b82f6] text-[#ececef] hover:text-white rounded-sm cursor-pointer whitespace-nowrap"
+              >
+                Umkehren
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (sel.width >= 4 && sel.height >= 4) {
+                    cropDocument(sel.x, sel.y, sel.width, sel.height);
+                    setTimeout(() => fitToScreen(sel.width, sel.height), 25);
+                  }
+                }}
+                className="px-2 py-0.5 text-[11px] bg-[#2a2a30] hover:bg-[#3b82f6] text-[#ececef] hover:text-white rounded-sm cursor-pointer whitespace-nowrap"
+              >
+                Zuschneiden
+              </button>
+              <button
+                type="button"
+                onClick={deleteSelectionPixels}
+                className="px-2 py-0.5 text-[11px] bg-[#7f1d1d]/40 hover:bg-[#991b1b]/70 text-[#fca5a5] rounded-sm cursor-pointer whitespace-nowrap"
+              >
+                Löschen
+              </button>
+              <button
+                type="button"
+                onClick={clearSelection}
+                className="px-1.5 py-0.5 text-[11px] text-[#a1a1aa] hover:text-white rounded-sm cursor-pointer whitespace-nowrap"
+                title="Auswahl aufheben (Strg+D)"
+              >
+                ✕
+              </button>
+            </div>
+          );
+        })()}
 
         {/* Selected Vector Object Bounding Box & Resize Handles */}
         {selectedVecEntry && moveShowTransformControls && (

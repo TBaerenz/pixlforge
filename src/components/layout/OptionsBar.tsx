@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import * as Slider from '@radix-ui/react-slider';
 import { Upload } from 'lucide-react';
 import { TOOL_BY_ID } from '../../core/tools/toolRegistry';
@@ -27,8 +27,25 @@ function CompactSlider({
   widthClass = 'w-20',
   onChange,
 }: SliderControlProps) {
+  const [draft, setDraft] = useState(String(value));
+
+  useEffect(() => {
+    setDraft(String(value));
+  }, [value]);
+
+  const commit = () => {
+    const parsed = parseFloat(draft);
+    if (!Number.isNaN(parsed)) {
+      const clamped = Math.max(min, Math.min(max, Math.round(parsed)));
+      onChange(clamped);
+      setDraft(String(clamped));
+    } else {
+      setDraft(String(value));
+    }
+  };
+
   return (
-    <div className="flex items-center gap-2 shrink-0">
+    <div className="flex items-center gap-1.5 shrink-0">
       <span className="text-[11px] text-[#a1a1aa] whitespace-nowrap">{label}</span>
       <Slider.Root
         className={`relative flex items-center select-none touch-none ${widthClass} h-4 cursor-pointer`}
@@ -46,9 +63,24 @@ function CompactSlider({
         </Slider.Track>
         <Slider.Thumb className="block w-2.5 h-2.5 bg-[#e4e4e7] border border-[#141416] rounded-full hover:bg-white focus:outline-none focus:ring-2 focus:ring-[#3b82f6]" />
       </Slider.Root>
-      <span className="text-[11px] font-mono-tabular text-[#e4e4e7] w-10 text-right whitespace-nowrap">
-        {value}{unit}
-      </span>
+      <div className="flex items-center bg-[#141416] border border-[#34343c] rounded-sm px-1 py-0.5">
+        <input
+          type="number"
+          min={min}
+          max={max}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={commit}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              commit();
+              e.currentTarget.blur();
+            }
+          }}
+          className="w-10 bg-transparent text-[11px] font-mono-tabular text-[#e4e4e7] text-right outline-none"
+        />
+        {unit && <span className="text-[10px] text-[#71717a] ml-0.5">{unit}</span>}
+      </div>
     </div>
   );
 }
@@ -58,6 +90,7 @@ export const OptionsBar: React.FC = () => {
 
   const activeTool = useToolStore((s) => s.activeTool);
   const brush = useToolStore((s) => s.brush);
+  const foregroundColor = useToolStore((s) => s.foregroundColor);
   const updateBrush = useToolStore((s) => s.updateBrush);
   const moveAutoSelect = useToolStore((s) => s.moveAutoSelect);
   const setMoveAutoSelect = useToolStore((s) => s.setMoveAutoSelect);
@@ -85,10 +118,14 @@ export const OptionsBar: React.FC = () => {
     s.documents.find((d) => d.id === s.activeDocumentId)
   );
   const clearSelection = useDocumentStore((s) => s.clearSelection);
-  const zoom = useUIStore((s) => s.viewport.zoom);
+  const invertSelection = useDocumentStore((s) => s.invertSelection);
+  const fillSelection = useDocumentStore((s) => s.fillSelection);
+  const copySelectionToNewLayer = useDocumentStore((s) => s.copySelectionToNewLayer);
+  const deleteSelectionPixels = useDocumentStore((s) => s.deleteSelectionPixels);
+  const cropDocument = useDocumentStore((s) => s.cropDocument);
+
   const fitToScreen = useUIStore((s) => s.fitToScreen);
   const resetZoom100 = useUIStore((s) => s.resetZoom100);
-  const zoomByFactor = useUIStore((s) => s.zoomByFactor);
   const setStatusNotification = useUIStore((s) => s.setStatusNotification);
 
   const def = TOOL_BY_ID[activeTool];
@@ -136,12 +173,12 @@ export const OptionsBar: React.FC = () => {
         </div>
 
         {isBrushLike && (
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-3">
             <CompactSlider
               label="Größe"
               value={brush.size}
               min={1}
-              max={250}
+              max={500}
               unit="px"
               onChange={(size) => updateBrush({ size })}
             />
@@ -212,39 +249,13 @@ export const OptionsBar: React.FC = () => {
         )}
 
         {(activeTool === 'magic-wand' || activeTool === 'fill') && (
-          <div className="flex items-center gap-4">
-            <CompactSlider
-              label="Toleranz"
-              value={tolerance}
-              min={0}
-              max={200}
-              onChange={setTolerance}
-            />
-            {activeDoc?.selection && (
-              <button
-                type="button"
-                onClick={clearSelection}
-                className="px-2 py-0.5 text-[11px] bg-[#2a2a30] hover:bg-[#32323a] border border-[#34343c] rounded-sm text-[#e4e4e7] whitespace-nowrap cursor-pointer"
-              >
-                Auswahl aufheben (Strg+D)
-              </button>
-            )}
-          </div>
-        )}
-
-        {(activeTool === 'marquee-rect' || activeTool === 'marquee-ellipse' || activeTool === 'lasso') && (
-          <div className="flex items-center gap-3 text-[11px] text-[#a1a1aa]">
-            <span>Ziehen zum Auswählen</span>
-            {activeDoc?.selection && (
-              <button
-                type="button"
-                onClick={clearSelection}
-                className="px-2 py-0.5 text-[11px] bg-[#2a2a30] hover:bg-[#32323a] border border-[#34343c] rounded-sm text-[#e4e4e7] whitespace-nowrap cursor-pointer"
-              >
-                Aufheben (Strg+D)
-              </button>
-            )}
-          </div>
+          <CompactSlider
+            label="Toleranz"
+            value={tolerance}
+            min={0}
+            max={255}
+            onChange={setTolerance}
+          />
         )}
 
         {activeTool === 'gradient' && (
@@ -255,7 +266,7 @@ export const OptionsBar: React.FC = () => {
                 key={k}
                 type="button"
                 onClick={() => setGradientKind(k)}
-                className={`px-2 py-0.5 text-[11px] rounded-sm border capitalize cursor-pointer ${
+                className={`px-2 py-0.5 text-[11px] rounded-sm border cursor-pointer ${
                   gradientKind === k
                     ? 'bg-[#3b82f6]/20 border-[#3b82f6] text-white'
                     : 'bg-[#2a2a30] border-[#34343c] text-[#a1a1aa]'
@@ -283,7 +294,7 @@ export const OptionsBar: React.FC = () => {
               label="Kontur"
               value={shapeStrokeWidth}
               min={0}
-              max={24}
+              max={64}
               unit="px"
               widthClass="w-16"
               onChange={setShapeStrokeWidth}
@@ -293,7 +304,7 @@ export const OptionsBar: React.FC = () => {
                 label="Radius"
                 value={shapeCornerRadius}
                 min={0}
-                max={100}
+                max={200}
                 unit="px"
                 widthClass="w-16"
                 onChange={setShapeCornerRadius}
@@ -325,8 +336,8 @@ export const OptionsBar: React.FC = () => {
             <CompactSlider
               label="Größe"
               value={textFontSize}
-              min={12}
-              max={200}
+              min={8}
+              max={400}
               unit="px"
               widthClass="w-20"
               onChange={setTextFontSize}
@@ -344,7 +355,7 @@ export const OptionsBar: React.FC = () => {
 
         {activeTool === 'crop' && (
           <span className="text-[11px] text-[#a1a1aa] whitespace-nowrap">
-            Rahmen auf Canvas aufziehen → Loslassen zum Freistellen
+            Rahmen auf Canvas aufziehen → Loslassen zum Freistellen (Strg+Z macht rückgängig)
           </span>
         )}
 
@@ -354,22 +365,8 @@ export const OptionsBar: React.FC = () => {
           </span>
         )}
 
-        {(activeTool === 'zoom' || activeTool === 'hand') && (
+        {activeTool === 'hand' && (
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => zoomByFactor(1.25)}
-              className="px-2 py-0.5 text-[11px] bg-[#2a2a30] hover:bg-[#32323a] border border-[#34343c] rounded-sm text-[#e4e4e7] whitespace-nowrap cursor-pointer"
-            >
-              + Rein
-            </button>
-            <button
-              type="button"
-              onClick={() => zoomByFactor(0.8)}
-              className="px-2 py-0.5 text-[11px] bg-[#2a2a30] hover:bg-[#32323a] border border-[#34343c] rounded-sm text-[#e4e4e7] whitespace-nowrap cursor-pointer"
-            >
-              − Raus
-            </button>
             <button
               type="button"
               onClick={resetZoom100}
@@ -386,17 +383,63 @@ export const OptionsBar: React.FC = () => {
             </button>
           </div>
         )}
-      </div>
 
-      <div className="flex items-center gap-2 shrink-0 text-[11px] text-[#a1a1aa] font-mono-tabular">
-        <span>{Math.round(zoom * 100)}%</span>
-        <button
-          type="button"
-          onClick={() => activeDoc && fitToScreen(activeDoc.width, activeDoc.height)}
-          className="px-2 py-0.5 bg-[#2a2a30] hover:bg-[#32323a] border border-[#34343c] rounded-sm text-[#d4d4d8] hover:text-white font-sans cursor-pointer whitespace-nowrap"
-        >
-          Einpassen
-        </button>
+        {/* Active Selection Contextual Actions */}
+        {activeDoc?.selection && (
+          <div className="flex items-center gap-1.5 pl-3 border-l border-[#34343c] shrink-0">
+            <span className="text-[11px] text-[#93c5fd] font-medium whitespace-nowrap">
+              Auswahl:
+            </span>
+            <button
+              type="button"
+              onClick={() => fillSelection(foregroundColor)}
+              className="px-2 py-0.5 text-[11px] bg-[#2a2a30] hover:bg-[#32323a] border border-[#34343c] rounded-sm text-[#e4e4e7] whitespace-nowrap cursor-pointer"
+            >
+              Füllen
+            </button>
+            <button
+              type="button"
+              onClick={copySelectionToNewLayer}
+              className="px-2 py-0.5 text-[11px] bg-[#2a2a30] hover:bg-[#32323a] border border-[#34343c] rounded-sm text-[#e4e4e7] whitespace-nowrap cursor-pointer"
+            >
+              Auf neue Ebene
+            </button>
+            <button
+              type="button"
+              onClick={invertSelection}
+              className="px-2 py-0.5 text-[11px] bg-[#2a2a30] hover:bg-[#32323a] border border-[#34343c] rounded-sm text-[#e4e4e7] whitespace-nowrap cursor-pointer"
+            >
+              Umkehren
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const s = activeDoc.selection;
+                if (s && s.width >= 4 && s.height >= 4) {
+                  cropDocument(s.x, s.y, s.width, s.height);
+                  setTimeout(() => fitToScreen(s.width, s.height), 25);
+                }
+              }}
+              className="px-2 py-0.5 text-[11px] bg-[#2a2a30] hover:bg-[#32323a] border border-[#34343c] rounded-sm text-[#e4e4e7] whitespace-nowrap cursor-pointer"
+            >
+              Zuschneiden
+            </button>
+            <button
+              type="button"
+              onClick={deleteSelectionPixels}
+              className="px-2 py-0.5 text-[11px] bg-[#7f1d1d]/30 hover:bg-[#991b1b]/50 border border-[#ef4444]/40 rounded-sm text-[#fca5a5] whitespace-nowrap cursor-pointer"
+            >
+              Löschen
+            </button>
+            <button
+              type="button"
+              onClick={clearSelection}
+              className="px-2 py-0.5 text-[11px] bg-[#2a2a30] hover:bg-[#32323a] border border-[#34343c] rounded-sm text-[#a1a1aa] hover:text-white whitespace-nowrap cursor-pointer"
+            >
+              Aufheben
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

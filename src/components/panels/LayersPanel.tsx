@@ -89,11 +89,27 @@ export const LayersPanel: React.FC = () => {
 
         <div className="grid grid-cols-2 gap-3">
           <div className="space-y-1">
-            <div className="flex justify-between text-[10px] text-[#a1a1aa]">
+            <div className="flex items-center justify-between text-[10px] text-[#a1a1aa]">
               <span>Deckkraft</span>
-              <span className="font-mono-tabular text-[#e4e4e7]">
-                {Math.round((activeLayer?.opacity ?? 1) * 100)}%
-              </span>
+              <div className="flex items-center bg-[#141416] border border-[#34343c] rounded-sm px-1">
+                <input
+                  type="number"
+                  aria-label="Ebenen-Deckkraft Prozent"
+                  disabled={!activeLayer}
+                  min={0}
+                  max={100}
+                  value={Math.round((activeLayer?.opacity ?? 1) * 100)}
+                  onChange={(e) => {
+                    if (!activeLayer) return;
+                    const parsed = parseFloat(e.target.value);
+                    if (!Number.isNaN(parsed)) {
+                      setLayerOpacity(activeLayer.id, Math.max(0, Math.min(100, parsed)) / 100);
+                    }
+                  }}
+                  className="w-8 bg-transparent font-mono-tabular text-[#e4e4e7] text-right outline-none"
+                />
+                <span className="text-[#71717a] ml-0.5">%</span>
+              </div>
             </div>
             <Slider.Root
               disabled={!activeLayer}
@@ -115,11 +131,27 @@ export const LayersPanel: React.FC = () => {
           </div>
 
           <div className="space-y-1">
-            <div className="flex justify-between text-[10px] text-[#a1a1aa]">
+            <div className="flex items-center justify-between text-[10px] text-[#a1a1aa]">
               <span>Fläche</span>
-              <span className="font-mono-tabular text-[#e4e4e7]">
-                {Math.round((activeLayer?.fillOpacity ?? 1) * 100)}%
-              </span>
+              <div className="flex items-center bg-[#141416] border border-[#34343c] rounded-sm px-1">
+                <input
+                  type="number"
+                  aria-label="Ebenen-Fläche Prozent"
+                  disabled={!activeLayer}
+                  min={0}
+                  max={100}
+                  value={Math.round((activeLayer?.fillOpacity ?? 1) * 100)}
+                  onChange={(e) => {
+                    if (!activeLayer) return;
+                    const parsed = parseFloat(e.target.value);
+                    if (!Number.isNaN(parsed)) {
+                      setLayerFillOpacity(activeLayer.id, Math.max(0, Math.min(100, parsed)) / 100);
+                    }
+                  }}
+                  className="w-8 bg-transparent font-mono-tabular text-[#e4e4e7] text-right outline-none"
+                />
+                <span className="text-[#71717a] ml-0.5">%</span>
+              </div>
             </div>
             <Slider.Root
               disabled={!activeLayer}

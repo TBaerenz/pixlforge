@@ -64,10 +64,15 @@ export const MenuBar: React.FC = () => {
   const deleteActiveLayer = useDocumentStore((s) => s.deleteActiveLayer);
   const clearSelection = useDocumentStore((s) => s.clearSelection);
   const setSelection = useDocumentStore((s) => s.setSelection);
+  const invertSelection = useDocumentStore((s) => s.invertSelection);
+  const fillSelection = useDocumentStore((s) => s.fillSelection);
+  const copySelectionToNewLayer = useDocumentStore((s) => s.copySelectionToNewLayer);
   const deleteSelectionPixels = useDocumentStore((s) => s.deleteSelectionPixels);
+  const cropDocument = useDocumentStore((s) => s.cropDocument);
   const clearGuides = useDocumentStore((s) => s.clearGuides);
 
   const setActiveTool = useToolStore((s) => s.setActiveTool);
+  const foregroundColor = useToolStore((s) => s.foregroundColor);
   const swapColors = useToolStore((s) => s.swapColors);
   const resetDefaultColors = useToolStore((s) => s.resetDefaultColors);
 
@@ -407,6 +412,35 @@ export const MenuBar: React.FC = () => {
                   shortcut="Strg+D"
                   disabled={!activeDoc?.selection}
                   onSelect={closeAndRun(clearSelection)}
+                />
+                <MenuItem
+                  label="Auswahl umkehren"
+                  shortcut="Strg+Shift+I"
+                  disabled={!activeDoc?.selection}
+                  onSelect={closeAndRun(invertSelection)}
+                />
+                <MenuSeparator />
+                <MenuItem
+                  label="Auswahl mit Vordergrundfarbe füllen"
+                  disabled={!activeDoc?.selection}
+                  onSelect={closeAndRun(() => fillSelection(foregroundColor))}
+                />
+                <MenuItem
+                  label="Auswahl auf neue Ebene kopieren"
+                  shortcut="Strg+J"
+                  disabled={!activeDoc?.selection}
+                  onSelect={closeAndRun(copySelectionToNewLayer)}
+                />
+                <MenuItem
+                  label="Auf Auswahl zuschneiden"
+                  disabled={!activeDoc?.selection || activeDoc.selection.width < 4 || activeDoc.selection.height < 4}
+                  onSelect={closeAndRun(() => {
+                    const s = activeDoc?.selection;
+                    if (s && s.width >= 4 && s.height >= 4) {
+                      cropDocument(s.x, s.y, s.width, s.height);
+                      setTimeout(() => fitToScreen(s.width, s.height), 25);
+                    }
+                  })}
                 />
                 <MenuItem
                   label="Auswahl-Pixel löschen"

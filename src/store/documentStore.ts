@@ -13,6 +13,7 @@ import type {
 import { HistoryManager, type HistorySnapshot } from '../core/history/HistoryManager';
 import {
   AddLayerCommand,
+  CropDocumentCommand,
   DeleteLayerCommand,
   RasterStrokeCommand,
   ReorderLayerCommand,
@@ -20,6 +21,9 @@ import {
   VectorObjectsCommand,
   type DocMutator,
 } from '../core/history/commands';
+import { applySelectionClip, isPointInSelection } from '../core/engine/rasterOps';
+import { rgbaToHex } from '../core/math/color';
+import type { RGBAColor } from '../types';
 import { sharedTextureManager } from '../core/engine/TextureManager';
 import { renderVectorLayerToSurface } from '../core/engine/vectorRenderer';
 import { parsePxfFile, serializeDocumentToPxfBlob } from '../core/io/pxfFormat';
@@ -209,6 +213,9 @@ interface DocumentStoreState {
 
   setSelection: (selection: SelectionState | null) => void;
   clearSelection: () => void;
+  invertSelection: () => void;
+  fillSelection: (color: RGBAColor) => void;
+  copySelectionToNewLayer: () => void;
   deleteSelectionPixels: () => void;
   cropDocument: (x: number, y: number, width: number, height: number) => void;
 
@@ -851,59 +858,133 @@ export const useDocumentStore = create<DocumentStoreState>()(
         if (!doc) return;
         const cx = Math.max(0, Math.round(x));
         const cy = Math.max(0, Math.round(y));
-        const cw = Math.max(1, Math.round(width));
-        const ch = Math.max(1, Math.round(height));
+        const cw = Math.max(1, Math.min(doc.width - cx, Math.round(width)));
+        const ch = Math.max(1, Math.min(doc.height - cy, Math.round(height)));
+        if (cw < 4 || ch < 4) return;
+        const cmd = new CropDocumentCommand(createDocMutator(doc.id), doc, cx, cy, cw, ch);
+        getOrCreateHistory(doc.id).execute(cmd);
+        syncHistory();
+      },
 
-        for (const layer of doc.layers) {
-          if (layer.type === 'raster') {
-            const oldSurf = sharedTextureManager.getSurface(layer.id);
-            if (!oldSurf) continue;
-            const temp = document.createElement('canvas');
-            temp.width = cw;
-            temp.height = ch;
-            const tctx = temp.getContext('2d');
-            if (tctx) {
-              tctx.drawImage(oldSurf.canvas, -cx + layer.transform.x, -cy + layer.transform.y);
+      invertSelection: () => {
+        const doc = get().getActiveDocument();
+        if (!doc || !doc.selection) return;
+        const w = doc.width;
+        const h = doc.height;
+        const maskData = new Uint8Array(w * h);
+        let minX = w, minY = h, maxX = -1, maxY = -1;
+        for (let y = 0; y < h; y++) {
+          for (let x = 0; x < w; x++) {
+            if (!isPointInSelection(doc.selection, x, y)) {
+              maskData[y * w + x] = 255;
+              if (x < minX) minX = x;
+              if (x > maxX) maxX = x;
+              if (y < minY) minY = y;
+              if (y > maxY) maxY = y;
             }
-            const nextSurf = sharedTextureManager.ensureSurface(layer.id, cw, ch);
-            nextSurf.ctx.clearRect(0, 0, cw, ch);
-            nextSurf.ctx.drawImage(temp, 0, 0);
-            sharedTextureManager.markDirty(layer.id);
           }
         }
-
-        set((state) => {
-          const d = state.documents.find((item) => item.id === doc.id);
-          if (!d) return;
-          d.width = cw;
-          d.height = ch;
-          d.selection = null;
-          for (const layer of d.layers) {
-            if (layer.type === 'raster') {
-              layer.transform.x = 0;
-              layer.transform.y = 0;
-            } else if ((layer.type === 'vector' || layer.type === 'text' || layer.type === 'shape') && layer.vectorObjects) {
-              for (const obj of layer.vectorObjects) {
-                obj.x -= cx;
-                obj.y -= cy;
-                if (obj.points) {
-                  for (const pt of obj.points) {
-                    pt.x -= cx;
-                    pt.y -= cy;
-                    if (pt.inX !== undefined) pt.inX -= cx;
-                    if (pt.inY !== undefined) pt.inY -= cy;
-                    if (pt.outX !== undefined) pt.outX -= cx;
-                    if (pt.outY !== undefined) pt.outY -= cy;
-                  }
-                }
-              }
-              renderVectorLayerToSurface(layer, cw, ch);
-            }
-            layer.thumbnailDataUrl = sharedTextureManager.generateLayerThumbnail(layer.id);
-          }
-          d.dirty = true;
-          state.renderNonce += 1;
+        if (maxX < minX || maxY < minY) {
+          get().clearSelection();
+          return;
+        }
+        get().setSelection({
+          shape: 'mask',
+          x: minX,
+          y: minY,
+          width: maxX - minX + 1,
+          height: maxY - minY + 1,
+          maskData,
+          maskWidth: w,
+          maskHeight: h,
         });
+      },
+
+      fillSelection: (color) => {
+        const doc = get().getActiveDocument();
+        if (!doc || !doc.activeLayerId || !doc.selection) return;
+        const layer = doc.layers.find((l) => l.id === doc.activeLayerId);
+        if (!layer || layer.type !== 'raster' || layer.locked.all || layer.locked.imagePixels) return;
+        const surf = sharedTextureManager.getSurface(layer.id);
+        const before = sharedTextureManager.cloneSurfaceData(layer.id);
+        if (!surf || !before) return;
+
+        const sel = doc.selection;
+        if (sel.shape === 'mask' && sel.maskData && sel.maskWidth && sel.maskHeight) {
+          const img = surf.ctx.getImageData(0, 0, doc.width, doc.height);
+          const r = Math.round(color.r);
+          const g = Math.round(color.g);
+          const b = Math.round(color.b);
+          const a = Math.round(color.a * 255);
+          for (let i = 0; i < sel.maskData.length; i++) {
+            if ((sel.maskData[i] ?? 0) > 127) {
+              img.data[i * 4] = r;
+              img.data[i * 4 + 1] = g;
+              img.data[i * 4 + 2] = b;
+              img.data[i * 4 + 3] = a;
+            }
+          }
+          surf.ctx.putImageData(img, 0, 0);
+        } else {
+          surf.ctx.save();
+          applySelectionClip(surf.ctx, sel);
+          surf.ctx.fillStyle = rgbaToHex(color);
+          surf.ctx.fillRect(0, 0, doc.width, doc.height);
+          surf.ctx.restore();
+        }
+        sharedTextureManager.markDirty(layer.id);
+        const after = sharedTextureManager.cloneSurfaceData(layer.id);
+        if (after) {
+          get().commitRasterStroke(layer.id, 'Auswahl füllen', 'selection', before, after);
+        }
+      },
+
+      copySelectionToNewLayer: () => {
+        const doc = get().getActiveDocument();
+        if (!doc || !doc.activeLayerId || !doc.selection) return;
+        const srcLayer = doc.layers.find((l) => l.id === doc.activeLayerId);
+        if (!srcLayer || srcLayer.type !== 'raster') return;
+        const srcSurf = sharedTextureManager.getSurface(srcLayer.id);
+        if (!srcSurf) return;
+
+        const sel = doc.selection;
+        const temp = document.createElement('canvas');
+        temp.width = doc.width;
+        temp.height = doc.height;
+        const tctx = temp.getContext('2d');
+        if (!tctx) return;
+
+        if (sel.shape === 'mask' && sel.maskData && sel.maskWidth && sel.maskHeight) {
+          const srcImg = srcSurf.ctx.getImageData(0, 0, doc.width, doc.height);
+          const outImg = tctx.createImageData(doc.width, doc.height);
+          for (let i = 0; i < sel.maskData.length; i++) {
+            if ((sel.maskData[i] ?? 0) > 127) {
+              outImg.data[i * 4] = srcImg.data[i * 4]!;
+              outImg.data[i * 4 + 1] = srcImg.data[i * 4 + 1]!;
+              outImg.data[i * 4 + 2] = srcImg.data[i * 4 + 2]!;
+              outImg.data[i * 4 + 3] = srcImg.data[i * 4 + 3]!;
+            }
+          }
+          tctx.putImageData(outImg, 0, 0);
+        } else {
+          tctx.save();
+          applySelectionClip(tctx, sel);
+          tctx.drawImage(srcSurf.canvas, srcLayer.transform.x, srcLayer.transform.y);
+          tctx.restore();
+        }
+
+        const extracted = tctx.getImageData(0, 0, doc.width, doc.height);
+        const idx = doc.layers.findIndex((l) => l.id === srcLayer.id);
+        const newLayer = makeLayer(`Auswahl-Kopie`, 'raster');
+        const cmd = new AddLayerCommand(
+          createDocMutator(doc.id),
+          newLayer,
+          idx === -1 ? doc.layers.length : idx + 1,
+          extracted,
+          'Auswahl auf neue Ebene kopieren'
+        );
+        getOrCreateHistory(doc.id).execute(cmd);
+        syncHistory();
       },
 
       addGuide: (axis, position) => {

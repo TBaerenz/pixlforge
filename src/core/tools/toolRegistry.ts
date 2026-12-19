@@ -69,10 +69,16 @@ export const TOOL_GROUPS: ToolGroup[] = [
   },
   {
     groupId: 'fill',
+    primary: 'fill',
+    tools: [
+      { id: 'fill', label: 'Füllwerkzeug (Eimer)', shortcut: 'K', groupId: 'fill', cursor: 'crosshair' },
+    ],
+  },
+  {
+    groupId: 'gradient',
     primary: 'gradient',
     tools: [
-      { id: 'gradient', label: 'Verlaufswerkzeug', shortcut: 'G', groupId: 'fill', cursor: 'crosshair' },
-      { id: 'fill', label: 'Füllwerkzeug', shortcut: 'G', groupId: 'fill', cursor: 'crosshair' },
+      { id: 'gradient', label: 'Verlaufswerkzeug', shortcut: 'G', groupId: 'gradient', cursor: 'crosshair' },
     ],
   },
   {
@@ -104,13 +110,6 @@ export const TOOL_GROUPS: ToolGroup[] = [
       { id: 'hand', label: 'Ansicht (Hand)', shortcut: 'H', groupId: 'hand', cursor: 'grab' },
     ],
   },
-  {
-    groupId: 'zoom',
-    primary: 'zoom',
-    tools: [
-      { id: 'zoom', label: 'Zoom', shortcut: 'Z', groupId: 'zoom', cursor: 'zoom-in' },
-    ],
-  },
 ];
 
 export const TOOL_BY_ID: Record<ToolId, ToolDefinition> = TOOL_GROUPS.flatMap((g) => g.tools).reduce(
@@ -132,11 +131,11 @@ export const SHORTCUT_TO_TOOL: Record<string, ToolId> = {
   s: 'clone-stamp',
   b: 'brush',
   e: 'eraser',
+  k: 'fill',
   g: 'gradient',
   o: 'dodge',
   p: 'pen',
   u: 'shape-rect',
   t: 'text',
   h: 'hand',
-  z: 'zoom',
 };

@@ -17,8 +17,7 @@ export type ToolId =
   | 'pen'
   | 'text'
   | 'shape-rect'
-  | 'hand'
-  | 'zoom';
+  | 'hand';
 
 export interface ToolDefinition {
   id: ToolId;

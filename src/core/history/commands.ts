@@ -358,3 +358,153 @@ export class VectorObjectsCommand implements HistoryCommand {
   }
 }
 
+export class CropDocumentCommand implements HistoryCommand {
+  readonly id = uid();
+  readonly label: string;
+  readonly toolId = 'crop';
+  readonly timestamp = Date.now();
+  private cropX: number;
+  private cropY: number;
+  private cropW: number;
+  private cropH: number;
+  private beforeWidth: number;
+  private beforeHeight: number;
+  private beforeLayers: Layer[];
+  private beforeRasterPacked = new Map<string, { w: number; h: number; packed: Uint8Array }>();
+  private mutateDoc: DocMutator;
+
+  constructor(
+    mutateDoc: DocMutator,
+    doc: PixlDocument,
+    cropX: number,
+    cropY: number,
+    cropW: number,
+    cropH: number
+  ) {
+    this.mutateDoc = mutateDoc;
+    this.cropX = cropX;
+    this.cropY = cropY;
+    this.cropW = cropW;
+    this.cropH = cropH;
+    this.beforeWidth = doc.width;
+    this.beforeHeight = doc.height;
+    this.beforeLayers = structuredClone(doc.layers);
+    this.label = `Freistellen (${cropW} × ${cropH} px)`;
+
+    for (const layer of doc.layers) {
+      if (layer.type === 'raster') {
+        const img = sharedTextureManager.cloneSurfaceData(layer.id);
+        if (img) {
+          this.beforeRasterPacked.set(layer.id, {
+            w: img.width,
+            h: img.height,
+            packed: compressRgbaRle(img.data),
+          });
+        }
+      }
+    }
+  }
+
+  execute(): void {
+    const cx = this.cropX;
+    const cy = this.cropY;
+    const cw = this.cropW;
+    const ch = this.cropH;
+
+    for (const layer of this.beforeLayers) {
+      if (layer.type === 'raster') {
+        const rec = this.beforeRasterPacked.get(layer.id);
+        const temp = document.createElement('canvas');
+        temp.width = cw;
+        temp.height = ch;
+        const tctx = temp.getContext('2d');
+        if (tctx && rec) {
+          const raw = decompressRgbaRle(rec.packed, rec.w * rec.h * 4);
+          const img = new ImageData(new Uint8ClampedArray(raw), rec.w, rec.h);
+          const srcCanvas = document.createElement('canvas');
+          srcCanvas.width = rec.w;
+          srcCanvas.height = rec.h;
+          srcCanvas.getContext('2d')?.putImageData(img, 0, 0);
+          tctx.drawImage(srcCanvas, -cx + layer.transform.x, -cy + layer.transform.y);
+        }
+        const nextSurf = sharedTextureManager.ensureSurface(layer.id, cw, ch);
+        nextSurf.ctx.clearRect(0, 0, cw, ch);
+        nextSurf.ctx.drawImage(temp, 0, 0);
+        sharedTextureManager.markDirty(layer.id);
+      }
+    }
+
+    this.mutateDoc((doc) => {
+      doc.width = cw;
+      doc.height = ch;
+      doc.selection = null;
+      for (const layer of doc.layers) {
+        if (layer.type === 'raster') {
+          layer.transform.x = 0;
+          layer.transform.y = 0;
+        } else if ((layer.type === 'vector' || layer.type === 'text' || layer.type === 'shape') && layer.vectorObjects) {
+          for (const obj of layer.vectorObjects) {
+            obj.x -= cx;
+            obj.y -= cy;
+            if (obj.points) {
+              for (const pt of obj.points) {
+                pt.x -= cx;
+                pt.y -= cy;
+                if (pt.inX !== undefined) pt.inX -= cx;
+                if (pt.inY !== undefined) pt.inY -= cy;
+                if (pt.outX !== undefined) pt.outX -= cx;
+                if (pt.outY !== undefined) pt.outY -= cy;
+              }
+            }
+          }
+          renderVectorLayerToSurface(layer, cw, ch);
+        }
+        layer.thumbnailDataUrl = sharedTextureManager.generateLayerThumbnail(layer.id);
+      }
+      doc.dirty = true;
+      doc.updatedAt = Date.now();
+    });
+  }
+
+  undo(): void {
+    for (const layer of this.beforeLayers) {
+      if (layer.type === 'raster') {
+        const rec = this.beforeRasterPacked.get(layer.id);
+        if (rec) {
+          const raw = decompressRgbaRle(rec.packed, rec.w * rec.h * 4);
+          const img = new ImageData(new Uint8ClampedArray(raw), rec.w, rec.h);
+          sharedTextureManager.restoreSurfaceData(layer.id, img);
+        }
+      }
+    }
+
+    this.mutateDoc((doc) => {
+      doc.width = this.beforeWidth;
+      doc.height = this.beforeHeight;
+      doc.layers = structuredClone(this.beforeLayers);
+      doc.selection = null;
+      for (const layer of doc.layers) {
+        if (layer.type === 'vector' || layer.type === 'text' || layer.type === 'shape') {
+          renderVectorLayerToSurface(layer, this.beforeWidth, this.beforeHeight);
+        }
+        layer.thumbnailDataUrl = sharedTextureManager.generateLayerThumbnail(layer.id);
+      }
+      doc.dirty = true;
+      doc.updatedAt = Date.now();
+    });
+  }
+
+  dispose(): void {
+    this.beforeRasterPacked.clear();
+  }
+
+  byteSize(): number {
+    let total = 2048;
+    for (const item of this.beforeRasterPacked.values()) {
+      total += item.packed.byteLength;
+    }
+    return total;
+  }
+}
+
+

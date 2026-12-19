@@ -15,6 +15,15 @@ import { PrivacyModal } from './components/modals/PrivacyModal';
 export const App: React.FC = () => {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      const uiStore = useUIStore.getState();
+
+      // Escape ALWAYS closes the currently open modal, regardless of input focus
+      if (e.key === 'Escape' && uiStore.activeModal !== 'none') {
+        e.preventDefault();
+        uiStore.setActiveModal('none');
+        return;
+      }
+
       const target = e.target as HTMLElement | null;
       const isTyping =
         target &&
@@ -28,7 +37,6 @@ export const App: React.FC = () => {
       const key = e.key.toLowerCase();
       const docStore = useDocumentStore.getState();
       const toolStore = useToolStore.getState();
-      const uiStore = useUIStore.getState();
       const activeDoc = docStore.getActiveDocument();
 
       if (mod && key === 'z' && !e.shiftKey) {
@@ -60,6 +68,11 @@ export const App: React.FC = () => {
         }
         return;
       }
+      if (mod && key === 'i' && e.shiftKey) {
+        e.preventDefault();
+        docStore.invertSelection();
+        return;
+      }
       if (mod && key === 'd') {
         e.preventDefault();
         docStore.clearSelection();
@@ -77,7 +90,11 @@ export const App: React.FC = () => {
       }
       if (mod && key === 'j') {
         e.preventDefault();
-        docStore.duplicateActiveLayer();
+        if (activeDoc?.selection) {
+          docStore.copySelectionToNewLayer();
+        } else {
+          docStore.duplicateActiveLayer();
+        }
         return;
       }
       if (mod && key === 'r') {
@@ -137,7 +154,7 @@ export const App: React.FC = () => {
           return;
         }
         if (key === ']') {
-          toolStore.updateBrush({ size: Math.min(250, toolStore.brush.size + 4) });
+          toolStore.updateBrush({ size: Math.min(500, toolStore.brush.size + 4) });
           return;
         }
         const mappedTool = SHORTCUT_TO_TOOL[key];
@@ -147,8 +164,8 @@ export const App: React.FC = () => {
       }
     };
 
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
   }, []);
 
   return (

@@ -100,11 +100,28 @@ export const ColorPanel: React.FC = () => {
         />
       </div>
 
-      {/* Hue Slider */}
+      {/* Hue Slider + Manual Input */}
       <div className="space-y-1">
-        <div className="flex justify-between text-[10px] text-[#a1a1aa]">
+        <div className="flex items-center justify-between text-[10px] text-[#a1a1aa]">
           <span>Farbton (H)</span>
-          <span className="font-mono-tabular text-[#e4e4e7]">{hsb.h}°</span>
+          <div className="flex items-center bg-[#141416] border border-[#34343c] rounded-sm px-1">
+            <input
+              type="number"
+              aria-label="Farbton Grad"
+              min={0}
+              max={359}
+              value={hsb.h}
+              onChange={(e) => {
+                const parsed = parseFloat(e.target.value);
+                if (!Number.isNaN(parsed)) {
+                  const h = Math.max(0, Math.min(359, Math.round(parsed)));
+                  setActiveColor(hsbToRgba({ ...hsb, h }, activeColor.a));
+                }
+              }}
+              className="w-9 bg-transparent font-mono-tabular text-[#e4e4e7] text-right outline-none"
+            />
+            <span className="text-[#71717a] ml-0.5">°</span>
+          </div>
         </div>
         <input
           type="range"
@@ -119,6 +136,43 @@ export const ColorPanel: React.FC = () => {
               'linear-gradient(to right, #ff0000, #ffff00, #00ff00, #00ffff, #0000ff, #ff00ff, #ff0000)',
           }}
           className="w-full h-2.5 rounded-sm appearance-none cursor-pointer"
+        />
+      </div>
+
+      {/* Alpha Slider + Manual Input */}
+      <div className="space-y-1">
+        <div className="flex items-center justify-between text-[10px] text-[#a1a1aa]">
+          <span>Deckkraft (Alpha)</span>
+          <div className="flex items-center bg-[#141416] border border-[#34343c] rounded-sm px-1">
+            <input
+              type="number"
+              aria-label="Farbe Deckkraft Prozent"
+              min={0}
+              max={100}
+              value={Math.round(activeColor.a * 100)}
+              onChange={(e) => {
+                const parsed = parseFloat(e.target.value);
+                if (!Number.isNaN(parsed)) {
+                  setActiveColor({
+                    ...activeColor,
+                    a: Math.max(0, Math.min(100, Math.round(parsed))) / 100,
+                  });
+                }
+              }}
+              className="w-9 bg-transparent font-mono-tabular text-[#e4e4e7] text-right outline-none"
+            />
+            <span className="text-[#71717a] ml-0.5">%</span>
+          </div>
+        </div>
+        <input
+          type="range"
+          min={0}
+          max={100}
+          value={Math.round(activeColor.a * 100)}
+          onChange={(e) =>
+            setActiveColor({ ...activeColor, a: Number(e.target.value) / 100 })
+          }
+          className="w-full h-2 accent-[#3b82f6] cursor-pointer"
         />
       </div>
 
