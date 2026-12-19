@@ -1,5 +1,10 @@
 import React, { useEffect } from 'react';
 import { SHORTCUT_TO_TOOL } from './core/tools/toolRegistry';
+import {
+  flushPendingAutosave,
+  loadLastProjectAutosave,
+  scheduleLastProjectAutosave,
+} from './core/io/localPrivacy';
 import { useDocumentStore } from './store/documentStore';
 import { useToolStore } from './store/toolStore';
 import { useUIStore } from './store/uiStore';
@@ -12,7 +17,100 @@ import { RightDock } from './components/panels/RightDock';
 import { NewDocumentModal } from './components/modals/NewDocumentModal';
 import { PrivacyModal } from './components/modals/PrivacyModal';
 
+let autosaveRestoreStarted = false;
+const initialStarterDocId = useDocumentStore.getState().activeDocumentId;
+
 export const App: React.FC = () => {
+  // Restore last cached project once on startup & set up autosave + unsaved-changes guard
+  useEffect(() => {
+    let ignoreHydrateEvent = false;
+
+    if (!autosaveRestoreStarted) {
+      autosaveRestoreStarted = true;
+      void loadLastProjectAutosave().then((cached) => {
+        if (!cached) return;
+        ignoreHydrateEvent = true;
+        try {
+          const applied = useDocumentStore.getState().hydrateAutosavedDocument(cached.doc);
+          if (applied) {
+            setTimeout(() => {
+              useUIStore.getState().fitToScreen(cached.doc.width, cached.doc.height);
+            }, 60);
+            useUIStore
+              .getState()
+              .setStatusNotification(
+                `Letztes Projekt aus dem Browser-Cache wiederhergestellt: ${cached.doc.name}`
+              );
+          }
+        } finally {
+          ignoreHydrateEvent = false;
+        }
+      });
+    }
+
+    let prevRenderNonce = useDocumentStore.getState().renderNonce;
+    let prevActiveDocId = useDocumentStore.getState().activeDocumentId;
+    let prevDocCount = useDocumentStore.getState().documents.length;
+
+    const unsubscribe = useDocumentStore.subscribe((state) => {
+      const changed =
+        state.renderNonce !== prevRenderNonce ||
+        state.activeDocumentId !== prevActiveDocId ||
+        state.documents.length !== prevDocCount;
+
+      prevRenderNonce = state.renderNonce;
+      prevActiveDocId = state.activeDocumentId;
+      prevDocCount = state.documents.length;
+
+      if (!changed || ignoreHydrateEvent) return;
+
+      const activeDoc = state.documents.find((d) => d.id === state.activeDocumentId);
+      if (!activeDoc) return;
+
+      // Avoid overwriting IndexedDB with the untouched default starter document before any edit
+      if (activeDoc.id === initialStarterDocId && !activeDoc.dirty && state.documents.length === 1) {
+        return;
+      }
+
+      scheduleLastProjectAutosave(() => useDocumentStore.getState().getActiveDocument(), 800);
+    });
+
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      const state = useDocumentStore.getState();
+      const activeDoc = state.documents.find((d) => d.id === state.activeDocumentId);
+      flushPendingAutosave(activeDoc);
+
+      const hasUnsavedChanges = state.documents.some((d) => d.dirty);
+      if (hasUnsavedChanges) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+
+    const onPageHide = () => {
+      const activeDoc = useDocumentStore.getState().getActiveDocument();
+      flushPendingAutosave(activeDoc);
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        const activeDoc = useDocumentStore.getState().getActiveDocument();
+        flushPendingAutosave(activeDoc);
+      }
+    };
+
+    window.addEventListener('beforeunload', onBeforeUnload);
+    window.addEventListener('pagehide', onPageHide);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    return () => {
+      unsubscribe();
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      window.removeEventListener('pagehide', onPageHide);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, []);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const uiStore = useUIStore.getState();

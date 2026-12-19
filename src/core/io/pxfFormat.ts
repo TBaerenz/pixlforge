@@ -15,7 +15,7 @@ export interface PxfArchive {
   layers: PxfLayerPayload[];
 }
 
-export async function serializeDocumentToPxfBlob(doc: PixlDocument): Promise<Blob> {
+export function buildPxfArchive(doc: PixlDocument, preserveDirty = false): PxfArchive {
   const layersPayload: PxfLayerPayload[] = doc.layers.map((layer) => {
     const cleanLayer: Layer = {
       ...layer,
@@ -33,7 +33,7 @@ export async function serializeDocumentToPxfBlob(doc: PixlDocument): Promise<Blo
     return { layer: cleanLayer };
   });
 
-  const archive: PxfArchive = {
+  return {
     magic: 'PIXLFORGE_PXF',
     version: 1,
     savedAt: Date.now(),
@@ -50,20 +50,18 @@ export async function serializeDocumentToPxfBlob(doc: PixlDocument): Promise<Blo
       selectedLayerIds: doc.selectedLayerIds,
       selectedVectorObjectId: doc.selectedVectorObjectId,
       guides: doc.guides,
-      dirty: false,
+      dirty: preserveDirty ? doc.dirty : false,
       createdAt: doc.createdAt,
-      updatedAt: Date.now(),
+      updatedAt: doc.updatedAt || Date.now(),
     },
     layers: layersPayload,
   };
-
-  const json = JSON.stringify(archive);
-  return new Blob([json], { type: 'application/x-pixlforge+json' });
 }
 
-export async function parsePxfFile(file: File): Promise<PixlDocument> {
-  const text = await file.text();
-  const parsed = JSON.parse(text) as PxfArchive;
+export async function restoreDocumentFromPxfArchive(
+  parsed: PxfArchive,
+  options: { name?: string; preserveId?: boolean; preserveDirty?: boolean } = {}
+): Promise<PixlDocument> {
   if (parsed.magic !== 'PIXLFORGE_PXF' || !parsed.document || !Array.isArray(parsed.layers)) {
     throw new Error('Ungültige .pxf-Projektdatei.');
   }
@@ -98,13 +96,30 @@ export async function parsePxfFile(file: File): Promise<PixlDocument> {
 
   return {
     ...parsed.document,
-    id: crypto.randomUUID ? crypto.randomUUID() : `pxf-${Date.now()}`,
-    name: file.name,
+    id:
+      options.preserveId && parsed.document.id
+        ? parsed.document.id
+        : crypto.randomUUID
+          ? crypto.randomUUID()
+          : `pxf-${Date.now()}`,
+    name: options.name ?? parsed.document.name,
     layers: restoredLayers,
     selection: null,
-    dirty: false,
-    updatedAt: Date.now(),
+    dirty: options.preserveDirty ? Boolean(parsed.document.dirty) : false,
+    updatedAt: parsed.document.updatedAt || Date.now(),
   };
+}
+
+export async function serializeDocumentToPxfBlob(doc: PixlDocument): Promise<Blob> {
+  const archive = buildPxfArchive(doc, false);
+  const json = JSON.stringify(archive);
+  return new Blob([json], { type: 'application/x-pixlforge+json' });
+}
+
+export async function parsePxfFile(file: File): Promise<PixlDocument> {
+  const text = await file.text();
+  const parsed = JSON.parse(text) as PxfArchive;
+  return restoreDocumentFromPxfArchive(parsed, { name: file.name, preserveId: false, preserveDirty: false });
 }
 
 /**

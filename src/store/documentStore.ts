@@ -27,6 +27,7 @@ import type { RGBAColor } from '../types';
 import { sharedTextureManager } from '../core/engine/TextureManager';
 import { renderVectorLayerToSurface } from '../core/engine/vectorRenderer';
 import { parsePxfFile, serializeDocumentToPxfBlob } from '../core/io/pxfFormat';
+import { saveLastProjectAutosave } from '../core/io/localPrivacy';
 
 function createId(): string {
   return crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
@@ -180,6 +181,7 @@ interface DocumentStoreState {
 
   createDocument: (opts: CreateDocumentOptions) => void;
   openAnyFileAsDocument: (file: File) => Promise<void>;
+  hydrateAutosavedDocument: (doc: PixlDocument) => boolean;
   exportActiveAsPxf: () => Promise<void>;
   setActiveDocument: (docId: string) => void;
   closeDocument: (docId: string) => void;
@@ -361,6 +363,42 @@ export const useDocumentStore = create<DocumentStoreState>()(
         }
       },
 
+      hydrateAutosavedDocument: (restored) => {
+        const state = get();
+        // Only replace the untouched default starter document so we never overwrite active work
+        const onlyInitialUntouched =
+          state.documents.length === 1 &&
+          state.documents[0]?.id === initialDoc.id &&
+          !state.documents[0].dirty &&
+          state.historyRevision === 0;
+
+        if (!onlyInitialUntouched) {
+          for (const layer of restored.layers) {
+            sharedTextureManager.deleteLayer(layer.id);
+          }
+          return false;
+        }
+
+        const oldDoc = state.documents[0];
+        if (oldDoc) {
+          for (const layer of oldDoc.layers) {
+            sharedTextureManager.deleteLayer(layer.id);
+          }
+          const oldHist = historyMap.get(oldDoc.id);
+          oldHist?.clear();
+          historyMap.delete(oldDoc.id);
+        }
+
+        getOrCreateHistory(restored.id);
+        set((draft) => {
+          draft.documents = [restored];
+          draft.activeDocumentId = restored.id;
+          draft.historyRevision += 1;
+          draft.renderNonce += 1;
+        });
+        return true;
+      },
+
       exportActiveAsPxf: async () => {
         const doc = get().getActiveDocument();
         if (!doc) return;
@@ -374,8 +412,15 @@ export const useDocumentStore = create<DocumentStoreState>()(
         setTimeout(() => URL.revokeObjectURL(url), 1000);
         set((state) => {
           const d = state.documents.find((x) => x.id === doc.id);
-          if (d) d.dirty = false;
+          if (d) {
+            d.dirty = false;
+            d.updatedAt = Date.now();
+          }
         });
+        const cleanDoc = get().documents.find((d) => d.id === doc.id);
+        if (cleanDoc) {
+          void saveLastProjectAutosave(cleanDoc);
+        }
       },
 
       setActiveDocument: (docId) => {
@@ -992,13 +1037,20 @@ export const useDocumentStore = create<DocumentStoreState>()(
           const doc = state.documents.find((d) => d.id === state.activeDocumentId);
           if (!doc) return;
           doc.guides.push({ id: createId(), axis, position: Math.round(position) });
+          doc.dirty = true;
+          doc.updatedAt = Date.now();
+          state.renderNonce += 1;
         });
       },
 
       clearGuides: () => {
         set((state) => {
           const doc = state.documents.find((d) => d.id === state.activeDocumentId);
-          if (doc) doc.guides = [];
+          if (!doc || doc.guides.length === 0) return;
+          doc.guides = [];
+          doc.dirty = true;
+          doc.updatedAt = Date.now();
+          state.renderNonce += 1;
         });
       },
 
