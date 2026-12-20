@@ -25,10 +25,15 @@ interface ToolState {
   textFontSize: number;
   availableFonts: string[];
   cloneSource: { x: number; y: number } | null;
+  recentColors: string[];
+  pixelMaskBrushSize: number;
+  pixelMaskErase: boolean;
+  pixelMaskShapeFilled: boolean;
 
   setActiveTool: (tool: ToolId) => void;
   setForegroundColor: (color: RGBAColor) => void;
   setBackgroundColor: (color: RGBAColor) => void;
+  addRecentColor: (hex: string) => void;
   swapColors: () => void;
   resetDefaultColors: () => void;
   toggleQuickMask: () => void;
@@ -44,6 +49,9 @@ interface ToolState {
   setTextFontSize: (size: number) => void;
   addAvailableFont: (font: string) => void;
   setCloneSource: (pt: { x: number; y: number } | null) => void;
+  setPixelMaskBrushSize: (size: number) => void;
+  setPixelMaskErase: (erase: boolean) => void;
+  setPixelMaskShapeFilled: (filled: boolean) => void;
 }
 
 export const useToolStore = create<ToolState>()(
@@ -73,6 +81,10 @@ export const useToolStore = create<ToolState>()(
     textFontSize: 48,
     availableFonts: ['Inter', 'JetBrains Mono'],
     cloneSource: null,
+    recentColors: ['#60A5FA', '#EF4444', '#22C55E', '#FACC15', '#FFFFFF'],
+    pixelMaskBrushSize: 1,
+    pixelMaskErase: false,
+    pixelMaskShapeFilled: true,
 
     setActiveTool: (tool) =>
       set((state) => {
@@ -87,6 +99,15 @@ export const useToolStore = create<ToolState>()(
     setBackgroundColor: (color) =>
       set((state) => {
         state.backgroundColor = color;
+      }),
+
+    addRecentColor: (hex) =>
+      set((state) => {
+        const normalized = hex.trim().toUpperCase();
+        if (!/^#[0-9A-F]{6}$/.test(normalized)) return;
+        const filtered = state.recentColors.filter((c) => c !== normalized);
+        filtered.unshift(normalized);
+        state.recentColors = filtered.slice(0, 25);
       }),
 
     swapColors: () =>
@@ -168,6 +189,21 @@ export const useToolStore = create<ToolState>()(
     setCloneSource: (pt) =>
       set((state) => {
         state.cloneSource = pt;
+      }),
+
+    setPixelMaskBrushSize: (size) =>
+      set((state) => {
+        state.pixelMaskBrushSize = Math.max(1, Math.min(64, Math.round(size)));
+      }),
+
+    setPixelMaskErase: (erase) =>
+      set((state) => {
+        state.pixelMaskErase = erase;
+      }),
+
+    setPixelMaskShapeFilled: (filled) =>
+      set((state) => {
+        state.pixelMaskShapeFilled = filled;
       }),
   }))
 );

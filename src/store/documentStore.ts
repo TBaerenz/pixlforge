@@ -6,6 +6,7 @@ import type {
   Guide,
   Layer,
   LayerType,
+  PixelMaskResizeMode,
   PixlDocument,
   SelectionState,
   VectorObject,
@@ -17,6 +18,7 @@ import {
   DeleteLayerCommand,
   RasterStrokeCommand,
   ReorderLayerCommand,
+  ResizePixelMaskCommand,
   UpdateLayerCommand,
   VectorObjectsCommand,
   type DocMutator,
@@ -121,6 +123,70 @@ function createInitialDocument(): PixlDocument {
   renderVectorLayerToSurface(vectorLayer, width, height);
   vectorLayer.thumbnailDataUrl = sharedTextureManager.generateLayerThumbnail(vectorLayer.id);
 
+  // Starter Pixelmaske layer (32x32 with crisp square pixel art)
+  const pmSize = 32;
+  const pixelMaskLayer = makeLayer('Pixelmaske 32×32', 'pixel-mask', {
+    pixelMask: {
+      gridWidth: pmSize,
+      gridHeight: pmSize,
+      showGrid: true,
+    },
+  });
+  const pmSurface = sharedTextureManager.ensureSurface(pixelMaskLayer.id, pmSize, pmSize);
+  const pctx = pmSurface.ctx;
+  pctx.imageSmoothingEnabled = false;
+  const putPx = (x: number, y: number, color: string) => {
+    pctx.fillStyle = color;
+    pctx.fillRect(x, y, 1, 1);
+  };
+  // Crisp pixel-art crystal/diamond badge in the lower-left area of the 32x32 mask
+  const gemRows: ReadonlyArray<string> = [
+    '....OOOO....',
+    '...OCCCCO...',
+    '..OCWWBCCO..',
+    '.OCWBBBBCCO.',
+    'OCCCBBBBCCDO',
+    'OBBBBBBBDDDO',
+    '.OBBBBBDDDO.',
+    '..OBBBDDDO..',
+    '...OBDDDO...',
+    '....ODDO....',
+    '.....OO.....',
+  ];
+  const gemColor: Record<string, string> = {
+    O: '#0F172A',
+    C: '#38BDF8',
+    W: '#FFFFFF',
+    B: '#3B82F6',
+    D: '#1D4ED8',
+  };
+  const gx0 = 2;
+  const gy0 = 18;
+  gemRows.forEach((row, ry) => {
+    for (let rx = 0; rx < row.length; rx++) {
+      const ch = row[rx];
+      const col = ch ? gemColor[ch] : undefined;
+      if (col) putPx(gx0 + rx, gy0 + ry, col);
+    }
+  });
+  // Pixel-art star sparkle accent
+  putPx(25, 5, '#FACC15');
+  putPx(24, 6, '#FACC15');
+  putPx(25, 6, '#FFFFFF');
+  putPx(26, 6, '#FACC15');
+  putPx(25, 7, '#FACC15');
+  putPx(28, 10, '#EC4899');
+  putPx(27, 11, '#EC4899');
+  putPx(28, 11, '#FFFFFF');
+  putPx(29, 11, '#EC4899');
+  putPx(28, 12, '#EC4899');
+  sharedTextureManager.markDirty(pixelMaskLayer.id);
+  pixelMaskLayer.thumbnailDataUrl = sharedTextureManager.generateLayerThumbnail(
+    pixelMaskLayer.id,
+    44,
+    true
+  );
+
   // Top raster painting layer
   const paintLayer = makeLayer('Malebene 1', 'raster');
   sharedTextureManager.ensureSurface(paintLayer.id, width, height);
@@ -136,7 +202,7 @@ function createInitialDocument(): PixlDocument {
     bitDepth: 8,
     colorProfile: 'sRGB',
     backgroundColor: null,
-    layers: [bgLayer, vectorLayer, paintLayer],
+    layers: [bgLayer, vectorLayer, pixelMaskLayer, paintLayer],
     activeLayerId: paintLayer.id,
     selectedLayerIds: [paintLayer.id],
     selectedVectorObjectId: null,
@@ -189,6 +255,16 @@ interface DocumentStoreState {
   setActiveLayer: (layerId: string) => void;
   addRasterLayer: (name?: string) => string | null;
   addVectorLayer: (name?: string) => string | null;
+  addPixelMaskLayer: (gridWidth: number, gridHeight: number, name?: string) => string | null;
+  resizePixelMaskLayer: (
+    layerId: string,
+    newWidth: number,
+    newHeight: number,
+    mode: PixelMaskResizeMode,
+    offsetX: number,
+    offsetY: number
+  ) => void;
+  togglePixelMaskGrid: (layerId: string) => void;
   addGroupLayer: (name?: string) => void;
   duplicateActiveLayer: () => void;
   deleteActiveLayer: () => void;
@@ -516,6 +592,63 @@ export const useDocumentStore = create<DocumentStoreState>()(
         return layer.id;
       },
 
+      addPixelMaskLayer: (gridWidth, gridHeight, name) => {
+        const doc = get().getActiveDocument();
+        if (!doc) return null;
+        const gw = Math.max(1, Math.min(2048, Math.round(gridWidth)));
+        const gh = Math.max(1, Math.min(2048, Math.round(gridHeight)));
+        const idx = doc.layers.findIndex((l) => l.id === doc.activeLayerId);
+        const insertIndex = idx === -1 ? doc.layers.length : idx + 1;
+        const layer = makeLayer(name?.trim() || `Pixelmaske ${gw}×${gh}`, 'pixel-mask', {
+          pixelMask: {
+            gridWidth: gw,
+            gridHeight: gh,
+            showGrid: true,
+          },
+        });
+        const emptyImg = new ImageData(gw, gh);
+        const cmd = new AddLayerCommand(
+          createDocMutator(doc.id),
+          layer,
+          insertIndex,
+          emptyImg,
+          `Neue Pixelmaske (${gw}×${gh})`
+        );
+        getOrCreateHistory(doc.id).execute(cmd);
+        syncHistory();
+        return layer.id;
+      },
+
+      resizePixelMaskLayer: (layerId, newWidth, newHeight, mode, offsetX, offsetY) => {
+        const doc = get().getActiveDocument();
+        const layer = doc?.layers.find((l) => l.id === layerId);
+        if (!doc || !layer || layer.type !== 'pixel-mask') return;
+        const cmd = new ResizePixelMaskCommand(
+          createDocMutator(doc.id),
+          layerId,
+          newWidth,
+          newHeight,
+          mode,
+          offsetX,
+          offsetY
+        );
+        getOrCreateHistory(doc.id).execute(cmd);
+        syncHistory();
+      },
+
+      togglePixelMaskGrid: (layerId) => {
+        set((state) => {
+          const doc = state.documents.find((d) => d.id === state.activeDocumentId);
+          const layer = doc?.layers.find((l) => l.id === layerId);
+          if (doc && layer && layer.type === 'pixel-mask' && layer.pixelMask) {
+            layer.pixelMask.showGrid = !layer.pixelMask.showGrid;
+            doc.dirty = true;
+            doc.updatedAt = Date.now();
+            state.renderNonce += 1;
+          }
+        });
+      },
+
       addGroupLayer: (name) => {
         const doc = get().getActiveDocument();
         if (!doc) return;
@@ -544,6 +677,7 @@ export const useDocumentStore = create<DocumentStoreState>()(
           fillOpacity: src.fillOpacity,
           blendMode: src.blendMode,
           transform: { ...src.transform },
+          pixelMask: src.pixelMask ? { ...src.pixelMask } : undefined,
           vectorObjects: src.vectorObjects
             ? src.vectorObjects.map((o) => ({ ...structuredClone(o), id: createId() }))
             : undefined,

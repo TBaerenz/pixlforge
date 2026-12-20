@@ -150,6 +150,12 @@ export const Toolbar: React.FC = () => {
     }
   };
 
+  const activeLayer = activeDoc?.layers.find((l) => l.id === activeDoc.activeLayerId) ?? null;
+  const isPixelMask = activeLayer?.type === 'pixel-mask';
+  const visibleToolGroups = isPixelMask
+    ? TOOL_GROUPS.filter((g) => g.primary === 'brush' || g.primary === 'shape-rect')
+    : TOOL_GROUPS;
+
   const fgHex = rgbaToHex(foregroundColor);
   const bgHex = rgbaToHex(backgroundColor);
 
@@ -157,22 +163,31 @@ export const Toolbar: React.FC = () => {
     <aside className="w-14 bg-[#1b1b1f] border-r border-[#34343c] py-2 flex flex-col items-center justify-between select-none shrink-0 relative z-30">
       {/* Tools */}
       <div className="flex flex-col items-center gap-0.5 w-full px-1 overflow-y-auto">
-        {TOOL_GROUPS.map((group) => {
-          const shownToolId = getGroupActiveTool(group);
+        {isPixelMask && (
+          <span className="text-[9px] font-medium uppercase tracking-wider text-[#22d3ee] mb-1">
+            Maske
+          </span>
+        )}
+        {visibleToolGroups.map((group) => {
+          const shownToolId = isPixelMask
+            ? group.primary
+            : getGroupActiveTool(group);
           const shownDef = group.tools.find((t) => t.id === shownToolId) ?? group.tools[0]!;
           const isActive = group.tools.some((t) => t.id === activeTool);
-          const hasFlyout = group.tools.length > 1;
-          const isHovered = hoveredGroup?.groupId === group.groupId;
+          const hasFlyout = !isPixelMask && group.tools.length > 1;
+          const isHovered = !isPixelMask && hoveredGroup?.groupId === group.groupId;
 
           return (
             <div
               key={group.groupId}
               onMouseEnter={(e) => {
+                if (isPixelMask) return;
                 const rect = e.currentTarget.getBoundingClientRect();
                 openHoverGroup(group.groupId, Math.min(window.innerHeight - 160, rect.top));
               }}
               onMouseLeave={scheduleCloseHover}
               onContextMenu={(e) => {
+                if (isPixelMask) return;
                 e.preventDefault();
                 const rect = e.currentTarget.getBoundingClientRect();
                 openHoverGroup(group.groupId, Math.min(window.innerHeight - 160, rect.top));

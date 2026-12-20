@@ -9,6 +9,7 @@ import {
   QUAD_VERTEX_SHADER,
 } from './shaders';
 import { TextureManager } from './TextureManager';
+import { getPixelMaskDocRect } from './pixelMaskOps';
 
 interface FBO {
   framebuffer: WebGLFramebuffer;
@@ -260,12 +261,16 @@ export class WebGLCompositor {
     const uFillLoc = gl.getUniformLocation(this.blendProgram, 'u_fillOpacity');
     const uModeLoc = gl.getUniformLocation(this.blendProgram, 'u_blendMode');
     const uDocSizeLoc = gl.getUniformLocation(this.blendProgram, 'u_docSize');
+    const uSrcRectLoc = gl.getUniformLocation(this.blendProgram, 'u_srcRect');
 
     for (const layer of doc.layers) {
       if (!layer.visible || layer.type === 'group') continue;
       if (layer.opacity <= 0 || layer.fillOpacity <= 0) continue;
 
-      const srcTex = this.textureManager.getOrUploadTexture(layer.id);
+      const srcTex = this.textureManager.getOrUploadTexture(
+        layer.id,
+        layer.type === 'pixel-mask'
+      );
       if (!srcTex) continue;
 
       const readFbo = this.pingPong[writeIdx]!;
@@ -275,13 +280,32 @@ export class WebGLCompositor {
       gl.bindFramebuffer(gl.FRAMEBUFFER, writeFbo.framebuffer);
       gl.viewport(0, 0, doc.width, doc.height);
 
-      // Build layer transform matrix in normalized [0..1] -> NDC [-1..1]
-      // FBO coordinates have doc y=0 at texCoord.y=0 (NDC y=-1), so +y shifts +NDC
-      const tx = (layer.transform.x / doc.width) * 2;
-      const ty = (layer.transform.y / doc.height) * 2;
-      const layerMat = Matrix2D.translation(tx, ty).multiply(ndcFull);
+      // Keep quad full-screen so backdrop reads stay 1:1; map layer bounds via u_srcRect.
+      gl.uniformMatrix3fv(uMatrixLoc, false, ndcFull.m);
+      if (layer.type === 'pixel-mask' && layer.pixelMask) {
+        const rect = getPixelMaskDocRect(
+          doc.width,
+          doc.height,
+          layer.pixelMask.gridWidth,
+          layer.pixelMask.gridHeight
+        );
+        gl.uniform4f(
+          uSrcRectLoc,
+          (rect.x + layer.transform.x) / doc.width,
+          (rect.y + layer.transform.y) / doc.height,
+          rect.width / doc.width,
+          rect.height / doc.height
+        );
+      } else {
+        gl.uniform4f(
+          uSrcRectLoc,
+          layer.transform.x / doc.width,
+          layer.transform.y / doc.height,
+          1.0,
+          1.0
+        );
+      }
 
-      gl.uniformMatrix3fv(uMatrixLoc, false, layerMat.m);
       gl.uniform1f(uOpacityLoc, layer.opacity);
       gl.uniform1f(uFillLoc, layer.fillOpacity);
       gl.uniform1i(uModeLoc, BLEND_MODE_INDEX[layer.blendMode] ?? 0);
@@ -381,7 +405,25 @@ export class WebGLCompositor {
       const surface = this.textureManager.getSurface(layer.id);
       if (!surface) continue;
       ctx.globalAlpha = layer.opacity * layer.fillOpacity;
-      ctx.drawImage(surface.canvas, layer.transform.x, layer.transform.y);
+      if (layer.type === 'pixel-mask' && layer.pixelMask) {
+        const rect = getPixelMaskDocRect(
+          doc.width,
+          doc.height,
+          layer.pixelMask.gridWidth,
+          layer.pixelMask.gridHeight
+        );
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(
+          surface.canvas,
+          rect.x + layer.transform.x,
+          rect.y + layer.transform.y,
+          rect.width,
+          rect.height
+        );
+        ctx.imageSmoothingEnabled = true;
+      } else {
+        ctx.drawImage(surface.canvas, layer.transform.x, layer.transform.y);
+      }
     }
     ctx.restore();
   }

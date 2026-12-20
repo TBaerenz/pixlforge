@@ -113,6 +113,12 @@ export const OptionsBar: React.FC = () => {
   const availableFonts = useToolStore((s) => s.availableFonts);
   const addAvailableFont = useToolStore((s) => s.addAvailableFont);
   const cloneSource = useToolStore((s) => s.cloneSource);
+  const pixelMaskBrushSize = useToolStore((s) => s.pixelMaskBrushSize);
+  const setPixelMaskBrushSize = useToolStore((s) => s.setPixelMaskBrushSize);
+  const pixelMaskErase = useToolStore((s) => s.pixelMaskErase);
+  const setPixelMaskErase = useToolStore((s) => s.setPixelMaskErase);
+  const pixelMaskShapeFilled = useToolStore((s) => s.pixelMaskShapeFilled);
+  const setPixelMaskShapeFilled = useToolStore((s) => s.setPixelMaskShapeFilled);
 
   const activeDoc = useDocumentStore((s) =>
     s.documents.find((d) => d.id === s.activeDocumentId)
@@ -123,10 +129,15 @@ export const OptionsBar: React.FC = () => {
   const copySelectionToNewLayer = useDocumentStore((s) => s.copySelectionToNewLayer);
   const deleteSelectionPixels = useDocumentStore((s) => s.deleteSelectionPixels);
   const cropDocument = useDocumentStore((s) => s.cropDocument);
+  const togglePixelMaskGrid = useDocumentStore((s) => s.togglePixelMaskGrid);
 
   const fitToScreen = useUIStore((s) => s.fitToScreen);
   const resetZoom100 = useUIStore((s) => s.resetZoom100);
   const setStatusNotification = useUIStore((s) => s.setStatusNotification);
+  const openResizePixelMaskModal = useUIStore((s) => s.openResizePixelMaskModal);
+
+  const activeLayer = activeDoc?.layers.find((l) => l.id === activeDoc.activeLayerId) ?? null;
+  const isPixelMask = activeLayer?.type === 'pixel-mask' && Boolean(activeLayer.pixelMask);
 
   const def = TOOL_BY_ID[activeTool];
 
@@ -172,7 +183,96 @@ export const OptionsBar: React.FC = () => {
           </span>
         </div>
 
-        {isBrushLike && (
+        {isPixelMask && activeLayer?.pixelMask && (
+          <div className="flex items-center gap-3">
+            <span className="text-[11px] font-mono-tabular text-[#22d3ee] whitespace-nowrap">
+              {activeLayer.pixelMask.gridWidth} × {activeLayer.pixelMask.gridHeight} px
+            </span>
+            {activeTool === 'brush' ? (
+              <CompactSlider
+                label="Pixel-Größe"
+                value={pixelMaskBrushSize}
+                min={1}
+                max={64}
+                unit="px"
+                widthClass="w-20"
+                onChange={setPixelMaskBrushSize}
+              />
+            ) : (
+              <>
+                <select
+                  aria-label="Formtyp"
+                  value={shapeKind}
+                  onChange={(e) => setShapeKind(e.target.value as VectorShapeKind)}
+                  className="bg-[#2a2a30] border border-[#3a3a44] rounded-sm px-2 py-0.5 text-[11px] text-[#ececef] outline-none cursor-pointer"
+                >
+                  <option value="rect">Rechteck</option>
+                  <option value="ellipse">Ellipse</option>
+                  <option value="polygon">Polygon</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => setPixelMaskShapeFilled(!pixelMaskShapeFilled)}
+                  className={`px-2 py-0.5 text-[11px] rounded-sm border cursor-pointer whitespace-nowrap ${
+                    pixelMaskShapeFilled
+                      ? 'bg-[#3b82f6]/20 border-[#3b82f6] text-[#93c5fd]'
+                      : 'bg-[#2a2a30] border-[#34343c] text-[#a1a1aa]'
+                  }`}
+                >
+                  {pixelMaskShapeFilled ? 'Gefüllt' : 'Kontur'}
+                </button>
+                {!pixelMaskShapeFilled && (
+                  <CompactSlider
+                    label="Dicke"
+                    value={Math.max(1, shapeStrokeWidth)}
+                    min={1}
+                    max={32}
+                    unit="px"
+                    widthClass="w-16"
+                    onChange={setShapeStrokeWidth}
+                  />
+                )}
+              </>
+            )}
+            <button
+              type="button"
+              onClick={() => setPixelMaskErase(!pixelMaskErase)}
+              className={`px-2 py-0.5 text-[11px] rounded-sm border cursor-pointer whitespace-nowrap ${
+                pixelMaskErase
+                  ? 'bg-[#7f1d1d]/40 border-[#ef4444] text-[#fca5a5]'
+                  : 'bg-[#2a2a30] border-[#34343c] text-[#a1a1aa] hover:text-white'
+              }`}
+            >
+              {pixelMaskErase ? 'Radieren: AN' : 'Radieren'}
+            </button>
+            <button
+              type="button"
+              onClick={() => togglePixelMaskGrid(activeLayer.id)}
+              className={`px-2 py-0.5 text-[11px] rounded-sm border cursor-pointer whitespace-nowrap ${
+                activeLayer.pixelMask.showGrid
+                  ? 'bg-[#22d3ee]/15 border-[#22d3ee]/60 text-[#67e8f9]'
+                  : 'bg-[#2a2a30] border-[#34343c] text-[#a1a1aa]'
+              }`}
+            >
+              Raster
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                openResizePixelMaskModal(
+                  activeLayer.id,
+                  activeLayer.pixelMask!.gridWidth,
+                  activeLayer.pixelMask!.gridHeight
+                )
+              }
+              className="px-2 py-0.5 text-[11px] bg-[#2a2a30] hover:bg-[#3b82f6] border border-[#3a3a44] rounded-sm text-[#e4e4e7] hover:text-white cursor-pointer whitespace-nowrap"
+            >
+              Größe ändern...
+            </button>
+          </div>
+        )}
+
+        {!isPixelMask && isBrushLike && (
           <div className="flex items-center gap-3">
             <CompactSlider
               label="Größe"
@@ -278,7 +378,7 @@ export const OptionsBar: React.FC = () => {
           </div>
         )}
 
-        {activeTool === 'shape-rect' && (
+        {!isPixelMask && activeTool === 'shape-rect' && (
           <div className="flex items-center gap-3">
             <select
               aria-label="Formtyp"

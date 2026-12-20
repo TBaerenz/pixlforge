@@ -64,11 +64,31 @@ export const BLEND_MODE_OPTIONS: ReadonlyArray<{
 export type LayerType =
   | 'raster'
   | 'vector'
+  | 'pixel-mask'
   | 'adjustment'
   | 'text'
   | 'shape'
   | 'group'
   | 'smart-object';
+
+export interface PixelMaskMeta {
+  gridWidth: number;
+  gridHeight: number;
+  showGrid: boolean;
+}
+
+export type PixelMaskResizeAnchor =
+  | 'top-left'
+  | 'top'
+  | 'top-right'
+  | 'left'
+  | 'center'
+  | 'right'
+  | 'bottom-left'
+  | 'bottom'
+  | 'bottom-right';
+
+export type PixelMaskResizeMode = 'anchor' | 'scale';
 
 export interface LayerLockState {
   transparentPixels: boolean;
@@ -171,6 +191,7 @@ export interface Layer {
   mask: LayerMask | null;
   styles: LayerStyles;
   vectorObjects?: VectorObject[];
+  pixelMask?: PixelMaskMeta;
   /** Monotonic revision incremented when pixel/vector buffer changes */
   pixelRevision: number;
   /** Optional inline thumbnail data URL for the Layers panel */

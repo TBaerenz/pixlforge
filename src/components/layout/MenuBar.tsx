@@ -5,6 +5,7 @@ import { useDocumentStore } from '../../store/documentStore';
 import { useToolStore } from '../../store/toolStore';
 import { useUIStore } from '../../store/uiStore';
 import { sharedTextureManager } from '../../core/engine/TextureManager';
+import { getPixelMaskDocRect } from '../../core/engine/pixelMaskOps';
 
 interface MenuItemProps {
   label: string;
@@ -134,7 +135,25 @@ export const MenuBar: React.FC = () => {
       if (!surface) continue;
       ctx.save();
       ctx.globalAlpha = layer.opacity * layer.fillOpacity;
-      ctx.drawImage(surface.canvas, layer.transform.x, layer.transform.y);
+      if (layer.type === 'pixel-mask' && layer.pixelMask) {
+        const rect = getPixelMaskDocRect(
+          activeDoc.width,
+          activeDoc.height,
+          layer.pixelMask.gridWidth,
+          layer.pixelMask.gridHeight
+        );
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(
+          surface.canvas,
+          rect.x + layer.transform.x,
+          rect.y + layer.transform.y,
+          rect.width,
+          rect.height
+        );
+        ctx.imageSmoothingEnabled = true;
+      } else {
+        ctx.drawImage(surface.canvas, layer.transform.x, layer.transform.y);
+      }
       ctx.restore();
     }
 
@@ -339,6 +358,10 @@ export const MenuBar: React.FC = () => {
                   onSelect={closeAndRun(() => {
                     addVectorLayer();
                   })}
+                />
+                <MenuItem
+                  label="Neue Pixelmaske..."
+                  onSelect={closeAndRun(() => setActiveModal('create-pixel-mask'))}
                 />
                 <MenuItem
                   label="Neue Gruppe"

@@ -14,8 +14,11 @@ import { Toolbar } from './components/layout/Toolbar';
 import { StatusBar } from './components/layout/StatusBar';
 import { Viewport } from './components/canvas/Viewport';
 import { RightDock } from './components/panels/RightDock';
+import { PixelMaskColorPanel } from './components/panels/PixelMaskColorPanel';
 import { NewDocumentModal } from './components/modals/NewDocumentModal';
 import { PrivacyModal } from './components/modals/PrivacyModal';
+import { CreatePixelMaskModal } from './components/modals/CreatePixelMaskModal';
+import { PixelMaskResizeModal } from './components/modals/PixelMaskResizeModal';
 
 let autosaveRestoreStarted = false;
 const initialStarterDocId = useDocumentStore.getState().activeDocumentId;
@@ -109,6 +112,32 @@ export const App: React.FC = () => {
       window.removeEventListener('pagehide', onPageHide);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
+  }, []);
+
+  // Automatically restrict active tool to Brush when switching onto a Pixelmaske layer
+  useEffect(() => {
+    const syncPixelMaskTool = () => {
+      const doc = useDocumentStore.getState().getActiveDocument();
+      const layer = doc?.layers.find((l) => l.id === doc.activeLayerId);
+      if (layer?.type === 'pixel-mask') {
+        const toolState = useToolStore.getState();
+        if (toolState.activeTool !== 'brush' && toolState.activeTool !== 'shape-rect') {
+          toolState.setActiveTool('brush');
+        }
+      }
+    };
+    syncPixelMaskTool();
+    let prevDocId = useDocumentStore.getState().activeDocumentId;
+    let prevLayerId = useDocumentStore.getState().getActiveDocument()?.activeLayerId ?? null;
+    return useDocumentStore.subscribe((state) => {
+      const doc = state.documents.find((d) => d.id === state.activeDocumentId);
+      const currLayerId = doc?.activeLayerId ?? null;
+      if (state.activeDocumentId !== prevDocId || currLayerId !== prevLayerId) {
+        prevDocId = state.activeDocumentId;
+        prevLayerId = currLayerId;
+        syncPixelMaskTool();
+      }
+    });
   }, []);
 
   useEffect(() => {
@@ -235,6 +264,9 @@ export const App: React.FC = () => {
       }
 
       if (!mod && !e.altKey) {
+        const activeLayer = activeDoc?.layers.find((l) => l.id === activeDoc.activeLayerId) ?? null;
+        const isPixelMask = activeLayer?.type === 'pixel-mask';
+
         if (key === 'x') {
           toolStore.swapColors();
           return;
@@ -244,19 +276,30 @@ export const App: React.FC = () => {
           return;
         }
         if (key === 'q') {
-          toolStore.toggleQuickMask();
+          if (!isPixelMask) toolStore.toggleQuickMask();
           return;
         }
         if (key === '[') {
-          toolStore.updateBrush({ size: Math.max(1, toolStore.brush.size - 4) });
+          if (isPixelMask) {
+            toolStore.setPixelMaskBrushSize(Math.max(1, toolStore.pixelMaskBrushSize - 1));
+          } else {
+            toolStore.updateBrush({ size: Math.max(1, toolStore.brush.size - 4) });
+          }
           return;
         }
         if (key === ']') {
-          toolStore.updateBrush({ size: Math.min(500, toolStore.brush.size + 4) });
+          if (isPixelMask) {
+            toolStore.setPixelMaskBrushSize(Math.min(64, toolStore.pixelMaskBrushSize + 1));
+          } else {
+            toolStore.updateBrush({ size: Math.min(500, toolStore.brush.size + 4) });
+          }
           return;
         }
         const mappedTool = SHORTCUT_TO_TOOL[key];
         if (mappedTool) {
+          if (isPixelMask && mappedTool !== 'brush' && mappedTool !== 'shape-rect') {
+            return;
+          }
           toolStore.setActiveTool(mappedTool);
         }
       }
@@ -274,12 +317,15 @@ export const App: React.FC = () => {
       <div className="flex-1 flex min-h-0 min-w-0 overflow-hidden">
         <Toolbar />
         <Viewport />
+        <PixelMaskColorPanel />
         <RightDock />
       </div>
 
       <StatusBar />
       <NewDocumentModal />
       <PrivacyModal />
+      <CreatePixelMaskModal />
+      <PixelMaskResizeModal />
     </div>
   );
 };

@@ -1,6 +1,7 @@
 import { sharedTextureManager } from '../engine/TextureManager';
 import { renderVectorLayerToSurface } from '../engine/vectorRenderer';
-import type { HistoryCommand, Layer, PixlDocument } from '../../types';
+import { renderResizedPixelMask } from '../engine/pixelMaskOps';
+import type { HistoryCommand, Layer, PixelMaskResizeMode, PixlDocument } from '../../types';
 import { compressRgbaRle, decompressRgbaRle } from './HistoryManager';
 
 export type DocMutator = (fn: (doc: PixlDocument) => void) => void;
@@ -39,9 +40,19 @@ export class AddLayerCommand implements HistoryCommand {
       surface.ctx.putImageData(this.initialPixels, 0, 0);
       sharedTextureManager.markDirty(this.layerSnapshot.id);
     }
-    const thumb = sharedTextureManager.generateLayerThumbnail(this.layerSnapshot.id);
+    const thumb = sharedTextureManager.generateLayerThumbnail(
+      this.layerSnapshot.id,
+      44,
+      this.layerSnapshot.type === 'pixel-mask'
+    );
     this.mutateDoc((doc) => {
-      if (surface.width !== doc.width || surface.height !== doc.height) {
+      if (this.layerSnapshot.type === 'pixel-mask' && this.layerSnapshot.pixelMask) {
+        const gw = Math.max(1, this.layerSnapshot.pixelMask.gridWidth);
+        const gh = Math.max(1, this.layerSnapshot.pixelMask.gridHeight);
+        if (surface.width !== gw || surface.height !== gh) {
+          sharedTextureManager.ensureSurface(this.layerSnapshot.id, gw, gh);
+        }
+      } else if (surface.width !== doc.width || surface.height !== doc.height) {
         sharedTextureManager.ensureSurface(this.layerSnapshot.id, doc.width, doc.height);
       }
       const idx = Math.max(0, Math.min(doc.layers.length, this.insertIndex));
@@ -283,12 +294,15 @@ export class RasterStrokeCommand implements HistoryCommand {
   }
 
   private syncMeta(): void {
-    const thumb = sharedTextureManager.generateLayerThumbnail(this.layerId);
     this.mutateDoc((doc) => {
       const layer = doc.layers.find((l) => l.id === this.layerId);
       if (layer) {
         layer.pixelRevision += 1;
-        layer.thumbnailDataUrl = thumb;
+        layer.thumbnailDataUrl = sharedTextureManager.generateLayerThumbnail(
+          this.layerId,
+          44,
+          layer.type === 'pixel-mask'
+        );
       }
       doc.dirty = true;
       doc.updatedAt = Date.now();
@@ -504,6 +518,106 @@ export class CropDocumentCommand implements HistoryCommand {
       total += item.packed.byteLength;
     }
     return total;
+  }
+}
+
+export class ResizePixelMaskCommand implements HistoryCommand {
+  readonly id = uid();
+  readonly label: string;
+  readonly toolId = 'pixel-mask';
+  readonly timestamp = Date.now();
+  private layerId: string;
+  private beforeWidth: number;
+  private beforeHeight: number;
+  private afterWidth: number;
+  private afterHeight: number;
+  private beforePacked: Uint8Array | null;
+  private afterPacked: Uint8Array | null;
+  private mutateDoc: DocMutator;
+
+  constructor(
+    mutateDoc: DocMutator,
+    layerId: string,
+    newWidth: number,
+    newHeight: number,
+    mode: PixelMaskResizeMode,
+    offsetX: number,
+    offsetY: number
+  ) {
+    this.mutateDoc = mutateDoc;
+    this.layerId = layerId;
+    const surf = sharedTextureManager.getSurface(layerId);
+    this.beforeWidth = surf?.width ?? newWidth;
+    this.beforeHeight = surf?.height ?? newHeight;
+    this.afterWidth = Math.max(1, Math.min(2048, Math.round(newWidth)));
+    this.afterHeight = Math.max(1, Math.min(2048, Math.round(newHeight)));
+    this.label = `Pixelmaske ${this.afterWidth}×${this.afterHeight}`;
+
+    if (surf) {
+      const beforeImg = surf.ctx.getImageData(0, 0, surf.width, surf.height);
+      this.beforePacked = compressRgbaRle(beforeImg.data);
+
+      const resizedCanvas = renderResizedPixelMask(
+        surf.canvas,
+        this.afterWidth,
+        this.afterHeight,
+        mode,
+        offsetX,
+        offsetY
+      );
+      const afterCtx = resizedCanvas.getContext('2d', { willReadFrequently: true });
+      const afterImg = afterCtx
+        ? afterCtx.getImageData(0, 0, this.afterWidth, this.afterHeight)
+        : new ImageData(this.afterWidth, this.afterHeight);
+      this.afterPacked = compressRgbaRle(afterImg.data);
+    } else {
+      this.beforePacked = null;
+      this.afterPacked = null;
+    }
+  }
+
+  execute(): void {
+    this.apply(this.afterWidth, this.afterHeight, this.afterPacked);
+  }
+
+  undo(): void {
+    this.apply(this.beforeWidth, this.beforeHeight, this.beforePacked);
+  }
+
+  private apply(w: number, h: number, packed: Uint8Array | null): void {
+    if (packed) {
+      const raw = decompressRgbaRle(packed, w * h * 4);
+      const img = new ImageData(new Uint8ClampedArray(raw), w, h);
+      sharedTextureManager.restoreSurfaceData(this.layerId, img);
+    } else {
+      const surf = sharedTextureManager.ensureSurface(this.layerId, w, h);
+      surf.ctx.clearRect(0, 0, w, h);
+      sharedTextureManager.markDirty(this.layerId);
+    }
+    const thumb = sharedTextureManager.generateLayerThumbnail(this.layerId, 44, true);
+    this.mutateDoc((doc) => {
+      const layer = doc.layers.find((l) => l.id === this.layerId);
+      if (layer) {
+        layer.pixelMask = {
+          gridWidth: w,
+          gridHeight: h,
+          showGrid: layer.pixelMask?.showGrid ?? true,
+        };
+        layer.pixelRevision += 1;
+        layer.thumbnailDataUrl = thumb;
+      }
+      doc.dirty = true;
+      doc.updatedAt = Date.now();
+    });
+  }
+
+  dispose(): void {
+    this.beforePacked = null;
+    this.afterPacked = null;
+  }
+
+  byteSize(): number {
+    return (this.beforePacked?.byteLength ?? 0) + (this.afterPacked?.byteLength ?? 0) + 512;
   }
 }
 

@@ -82,6 +82,7 @@ uniform float u_opacity;
 uniform float u_fillOpacity;
 uniform int u_blendMode;
 uniform vec2 u_docSize;
+uniform vec4 u_srcRect;
 
 out vec4 outColor;
 
@@ -186,7 +187,10 @@ vec3 applyBlendMode(vec3 b, vec3 s, int mode) {
 
 void main() {
   vec4 dst = texture(u_backdrop, v_texCoord);
-  vec4 src = texture(u_source, v_texCoord);
+  vec2 srcUv = (v_texCoord - u_srcRect.xy) / max(u_srcRect.zw, vec2(0.00001));
+  vec4 src = (srcUv.x < 0.0 || srcUv.x > 1.0 || srcUv.y < 0.0 || srcUv.y > 1.0)
+    ? vec4(0.0)
+    : texture(u_source, srcUv);
 
   float effAlpha = src.a * clamp(u_opacity, 0.0, 1.0) * clamp(u_fillOpacity, 0.0, 1.0);
   if (u_blendMode == 1) {

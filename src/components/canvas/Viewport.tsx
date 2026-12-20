@@ -13,6 +13,12 @@ import {
   magicWandSelect,
 } from '../../core/engine/rasterOps';
 import { getVectorObjectBounds, hitTestVectorObject } from '../../core/engine/vectorRenderer';
+import {
+  drawPixelLine,
+  getPixelMaskDocRect,
+  rasterizePixelShape,
+  stampPixelBrushCell,
+} from '../../core/engine/pixelMaskOps';
 import { rgbaToHex } from '../../core/math/color';
 import { interpolateCatmullRom, type StrokeSample } from '../../core/math/Spline';
 import { TOOL_BY_ID } from '../../core/tools/toolRegistry';
@@ -147,6 +153,10 @@ export const Viewport: React.FC = () => {
   const setForegroundColor = useToolStore((s) => s.setForegroundColor);
   const setBackgroundColor = useToolStore((s) => s.setBackgroundColor);
   const setCloneSource = useToolStore((s) => s.setCloneSource);
+  const pixelMaskBrushSize = useToolStore((s) => s.pixelMaskBrushSize);
+  const pixelMaskErase = useToolStore((s) => s.pixelMaskErase);
+  const pixelMaskShapeFilled = useToolStore((s) => s.pixelMaskShapeFilled);
+  const addRecentColor = useToolStore((s) => s.addRecentColor);
 
   const viewport = useUIStore((s) => s.viewport);
   const viewportSize = useUIStore((s) => s.viewportSize);
@@ -181,8 +191,17 @@ export const Viewport: React.FC = () => {
   const [gradientLine, setGradientLine] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
   const [penPoints, setPenPoints] = useState<VectorPoint[]>([]);
   const [textDraft, setTextDraft] = useState<{ docX: number; docY: number; value: string } | null>(null);
+  const [pixelShapeDrag, setPixelShapeDrag] = useState<{
+    x0: number;
+    y0: number;
+    x1: number;
+    y1: number;
+  } | null>(null);
 
   const activeDoc = documents.find((d) => d.id === activeDocumentId);
+  const activeLayer = activeDoc?.layers.find((l) => l.id === activeDoc.activeLayerId) ?? null;
+  const isPixelMask = activeLayer?.type === 'pixel-mask' && Boolean(activeLayer.pixelMask);
+  const pixelMaskMeta = isPixelMask && activeLayer?.pixelMask ? activeLayer.pixelMask : null;
 
   const [isDraggingSelection, setIsDraggingSelection] = useState(false);
 
@@ -191,6 +210,8 @@ export const Viewport: React.FC = () => {
       | 'none'
       | 'pan'
       | 'brush'
+      | 'pixel-brush'
+      | 'pixel-shape'
       | 'retouch'
       | 'move-layer'
       | 'move-vector'
@@ -224,6 +245,7 @@ export const Viewport: React.FC = () => {
     lassoPts: Array<{ x: number; y: number }>;
     cloneStartDst?: { x: number; y: number };
     lastDocPt?: { x: number; y: number };
+    pixelMaskStart?: { gx: number; gy: number };
   }>({
     mode: 'none',
     startClientX: 0,
@@ -400,6 +422,20 @@ export const Viewport: React.FC = () => {
     [activeDoc, viewport.zoom, docLeftScreen, docTopScreen]
   );
 
+  const docToMaskCell = useCallback(
+    (docX: number, docY: number, gw: number, gh: number): { gx: number; gy: number } => {
+      if (!activeDoc || activeDoc.width <= 0 || activeDoc.height <= 0) return { gx: 0, gy: 0 };
+      const rect = getPixelMaskDocRect(activeDoc.width, activeDoc.height, gw, gh);
+      const offX = activeLayer ? activeLayer.transform.x : 0;
+      const offY = activeLayer ? activeLayer.transform.y : 0;
+      return {
+        gx: (docX - (rect.x + offX)) / rect.cellSize,
+        gy: (docY - (rect.y + offY)) / rect.cellSize,
+      };
+    },
+    [activeDoc, activeLayer]
+  );
+
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
     e.preventDefault();
     const container = containerRef.current;
@@ -531,6 +567,68 @@ export const Viewport: React.FC = () => {
         startDocY: coords.y,
         startPanX: viewport.panX,
         startPanY: viewport.panY,
+        moveAccumX: 0,
+        moveAccumY: 0,
+        samples: [],
+        lassoPts: [],
+      };
+      return;
+    }
+
+    // Pixelmaske layer: only Brush and geometric Shape tools are allowed
+    if (isPixelMask && activeLayer && pixelMaskMeta) {
+      if (activeTool !== 'brush' && activeTool !== 'shape-rect') {
+        setStatusNotification('Auf Pixelmasken sind nur Pinsel und Formwerkzeug verfügbar.');
+        return;
+      }
+      if (activeLayer.locked.all || activeLayer.locked.imagePixels) {
+        setStatusNotification('Aktive Pixelmaske ist gesperrt.');
+        return;
+      }
+      const gw = pixelMaskMeta.gridWidth;
+      const gh = pixelMaskMeta.gridHeight;
+      const { gx, gy } = docToMaskCell(coords.x, coords.y, gw, gh);
+      const surface = sharedTextureManager.ensureSurface(activeLayer.id, gw, gh);
+      const beforeImage = sharedTextureManager.cloneSurfaceData(activeLayer.id);
+
+      if (activeTool === 'brush') {
+        const colorHex = rgbaToHex(foregroundColor);
+        stampPixelBrushCell(surface.ctx, gx, gy, pixelMaskBrushSize, colorHex, pixelMaskErase);
+        sharedTextureManager.markDirty(activeLayer.id);
+        compositorRef.current?.requestRender();
+        interactionRef.current = {
+          mode: 'pixel-brush',
+          startClientX: e.clientX,
+          startClientY: e.clientY,
+          startDocX: coords.x,
+          startDocY: coords.y,
+          startPanX: 0,
+          startPanY: 0,
+          layerId: activeLayer.id,
+          beforeImage,
+          lastDocPt: { x: gx, y: gy },
+          moveAccumX: 0,
+          moveAccumY: 0,
+          samples: [],
+          lassoPts: [],
+        };
+        return;
+      }
+
+      const ix = Math.floor(gx);
+      const iy = Math.floor(gy);
+      setPixelShapeDrag({ x0: ix, y0: iy, x1: ix, y1: iy });
+      interactionRef.current = {
+        mode: 'pixel-shape',
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        startDocX: coords.x,
+        startDocY: coords.y,
+        startPanX: 0,
+        startPanY: 0,
+        layerId: activeLayer.id,
+        beforeImage,
+        pixelMaskStart: { gx: ix, gy: iy },
         moveAccumX: 0,
         moveAccumY: 0,
         samples: [],
@@ -1036,6 +1134,49 @@ export const Viewport: React.FC = () => {
       return;
     }
 
+    if (inter.mode === 'pixel-brush' && inter.layerId && pixelMaskMeta) {
+      const { gx, gy } = docToMaskCell(
+        coords.x,
+        coords.y,
+        pixelMaskMeta.gridWidth,
+        pixelMaskMeta.gridHeight
+      );
+      const surface = sharedTextureManager.getSurface(inter.layerId);
+      if (surface && inter.lastDocPt) {
+        const colorHex = rgbaToHex(foregroundColor);
+        drawPixelLine(
+          surface.ctx,
+          inter.lastDocPt.x,
+          inter.lastDocPt.y,
+          gx,
+          gy,
+          pixelMaskBrushSize,
+          colorHex,
+          pixelMaskErase
+        );
+        inter.lastDocPt = { x: gx, y: gy };
+        sharedTextureManager.markDirty(inter.layerId);
+        compositorRef.current?.requestRender();
+      }
+      return;
+    }
+
+    if (inter.mode === 'pixel-shape' && inter.pixelMaskStart && pixelMaskMeta) {
+      const { gx, gy } = docToMaskCell(
+        coords.x,
+        coords.y,
+        pixelMaskMeta.gridWidth,
+        pixelMaskMeta.gridHeight
+      );
+      setPixelShapeDrag({
+        x0: inter.pixelMaskStart.gx,
+        y0: inter.pixelMaskStart.gy,
+        x1: Math.floor(gx),
+        y1: Math.floor(gy),
+      });
+      return;
+    }
+
     if (inter.mode === 'move-vector' && inter.layerId && inter.vectorObjId && inter.origVecBounds) {
       const dx = coords.x - inter.startDocX;
       const dy = coords.y - inter.startDocY;
@@ -1227,7 +1368,62 @@ export const Viewport: React.FC = () => {
   const handlePointerUp = (e?: React.PointerEvent<HTMLElement>) => {
     const inter = interactionRef.current;
 
-    if ((inter.mode === 'brush' || inter.mode === 'retouch') && inter.layerId && inter.beforeImage) {
+    if (inter.mode === 'pixel-brush' && inter.layerId && inter.beforeImage) {
+      const afterImage = sharedTextureManager.cloneSurfaceData(inter.layerId);
+      if (afterImage) {
+        commitRasterStroke(
+          inter.layerId,
+          pixelMaskErase ? 'Pixelmaske radieren' : 'Pixelmaske Pinsel',
+          'brush',
+          inter.beforeImage,
+          afterImage
+        );
+        if (!pixelMaskErase) {
+          addRecentColor(rgbaToHex(foregroundColor));
+        }
+      }
+    } else if (
+      inter.mode === 'pixel-shape' &&
+      inter.layerId &&
+      inter.beforeImage &&
+      pixelShapeDrag &&
+      pixelMaskMeta
+    ) {
+      const surface = sharedTextureManager.getSurface(inter.layerId);
+      if (surface) {
+        const colorHex = rgbaToHex(foregroundColor);
+        rasterizePixelShape(
+          surface.ctx,
+          shapeKind,
+          pixelShapeDrag.x0,
+          pixelShapeDrag.y0,
+          pixelShapeDrag.x1,
+          pixelShapeDrag.y1,
+          colorHex,
+          pixelMaskShapeFilled,
+          pixelMaskErase,
+          shapeStrokeWidth
+        );
+        sharedTextureManager.markDirty(inter.layerId);
+        const afterImage = sharedTextureManager.cloneSurfaceData(inter.layerId);
+        if (afterImage) {
+          const shapeLabel =
+            shapeKind === 'ellipse' ? 'Ellipse' : shapeKind === 'polygon' ? 'Polygon' : 'Rechteck';
+          commitRasterStroke(
+            inter.layerId,
+            `Pixelmaske ${shapeLabel}`,
+            'shape-rect',
+            inter.beforeImage,
+            afterImage
+          );
+          if (!pixelMaskErase) {
+            addRecentColor(colorHex);
+          }
+        }
+        compositorRef.current?.requestRender();
+      }
+      setPixelShapeDrag(null);
+    } else if ((inter.mode === 'brush' || inter.mode === 'retouch') && inter.layerId && inter.beforeImage) {
       const afterImage = sharedTextureManager.cloneSurfaceData(inter.layerId);
       if (afterImage) {
         const label = TOOL_BY_ID[activeTool].label;
@@ -1446,6 +1642,7 @@ export const Viewport: React.FC = () => {
 
   const isBrushCursor =
     !spacePressed &&
+    !isPixelMask &&
     (activeTool === 'brush' ||
       activeTool === 'eraser' ||
       activeTool === 'healing' ||
@@ -1684,11 +1881,163 @@ export const Viewport: React.FC = () => {
                 ))}
               </g>
             )}
+            {/* Pixelmaske Bounds Frame & Grid Overlay (strictly square 1:1 cells) */}
+            {isPixelMask && pixelMaskMeta && activeLayer && (() => {
+              const rect = getPixelMaskDocRect(
+                activeDoc.width,
+                activeDoc.height,
+                pixelMaskMeta.gridWidth,
+                pixelMaskMeta.gridHeight
+              );
+              const cellPx = rect.cellSize * viewport.zoom;
+              const mx = docLeftScreen + (rect.x + activeLayer.transform.x) * viewport.zoom;
+              const my = docTopScreen + (rect.y + activeLayer.transform.y) * viewport.zoom;
+              const mw = rect.width * viewport.zoom;
+              const mh = rect.height * viewport.zoom;
+              const patId = `pm-grid-${activeLayer.id}`;
+              return (
+                <g>
+                  {pixelMaskMeta.showGrid && cellPx >= 4 && (
+                    <>
+                      <defs>
+                        <pattern
+                          id={patId}
+                          x={mx}
+                          y={my}
+                          width={cellPx}
+                          height={cellPx}
+                          patternUnits="userSpaceOnUse"
+                        >
+                          <path
+                            d={`M ${cellPx} 0 L 0 0 0 ${cellPx}`}
+                            fill="none"
+                            stroke="rgba(255,255,255,0.2)"
+                            strokeWidth={0.75}
+                          />
+                        </pattern>
+                      </defs>
+                      <rect x={mx} y={my} width={mw} height={mh} fill={`url(#${patId})`} />
+                    </>
+                  )}
+                  <rect
+                    x={mx}
+                    y={my}
+                    width={mw}
+                    height={mh}
+                    fill="none"
+                    stroke="rgba(96,165,250,0.75)"
+                    strokeWidth={1}
+                    strokeDasharray="4 3"
+                  />
+                </g>
+              );
+            })()}
+
+            {/* Pixelmaske Shape Preview */}
+            {isPixelMask && pixelMaskMeta && activeLayer && pixelShapeDrag && (() => {
+              const rect = getPixelMaskDocRect(
+                activeDoc.width,
+                activeDoc.height,
+                pixelMaskMeta.gridWidth,
+                pixelMaskMeta.gridHeight
+              );
+              const cellPx = rect.cellSize * viewport.zoom;
+              const mx = docLeftScreen + (rect.x + activeLayer.transform.x) * viewport.zoom;
+              const my = docTopScreen + (rect.y + activeLayer.transform.y) * viewport.zoom;
+              const minX = Math.min(pixelShapeDrag.x0, pixelShapeDrag.x1);
+              const minY = Math.min(pixelShapeDrag.y0, pixelShapeDrag.y1);
+              const maxX = Math.max(pixelShapeDrag.x0, pixelShapeDrag.x1);
+              const maxY = Math.max(pixelShapeDrag.y0, pixelShapeDrag.y1);
+              const sx = mx + minX * cellPx;
+              const sy = my + minY * cellPx;
+              const sw = (maxX - minX + 1) * cellPx;
+              const sh = (maxY - minY + 1) * cellPx;
+              const strokeCol = pixelMaskErase ? '#f87171' : rgbaToHex(foregroundColor);
+              if (shapeKind === 'ellipse') {
+                return (
+                  <ellipse
+                    cx={sx + sw / 2}
+                    cy={sy + sh / 2}
+                    rx={sw / 2}
+                    ry={sh / 2}
+                    fill={pixelMaskShapeFilled ? `${strokeCol}33` : 'none'}
+                    stroke={strokeCol}
+                    strokeWidth={1.5}
+                    strokeDasharray="4 3"
+                  />
+                );
+              }
+              return (
+                <rect
+                  x={sx}
+                  y={sy}
+                  width={sw}
+                  height={sh}
+                  fill={pixelMaskShapeFilled ? `${strokeCol}33` : 'none'}
+                  stroke={strokeCol}
+                  strokeWidth={1.5}
+                  strokeDasharray="4 3"
+                />
+              );
+            })()}
+
+            {/* Pixelmaske Snapped Brush Cell Cursor */}
+            {isPixelMask &&
+              pixelMaskMeta &&
+              activeLayer &&
+              activeTool === 'brush' &&
+              !spacePressed &&
+              cursorOverlay.visible &&
+              (() => {
+                const rect = getPixelMaskDocRect(
+                  activeDoc.width,
+                  activeDoc.height,
+                  pixelMaskMeta.gridWidth,
+                  pixelMaskMeta.gridHeight
+                );
+                const cellPx = rect.cellSize * viewport.zoom;
+                const mx = docLeftScreen + (rect.x + activeLayer.transform.x) * viewport.zoom;
+                const my = docTopScreen + (rect.y + activeLayer.transform.y) * viewport.zoom;
+                const hoverDocX = (cursorOverlay.x - docLeftScreen) / viewport.zoom;
+                const hoverDocY = (cursorOverlay.y - docTopScreen) / viewport.zoom;
+                const { gx, gy } = docToMaskCell(
+                  hoverDocX,
+                  hoverDocY,
+                  pixelMaskMeta.gridWidth,
+                  pixelMaskMeta.gridHeight
+                );
+                const s = Math.max(1, Math.round(pixelMaskBrushSize));
+                const half = Math.floor((s - 1) / 2);
+                const rx = mx + (Math.floor(gx) - half) * cellPx;
+                const ry = my + (Math.floor(gy) - half) * cellPx;
+                return (
+                  <g>
+                    <rect
+                      x={rx}
+                      y={ry}
+                      width={s * cellPx}
+                      height={s * cellPx}
+                      fill={pixelMaskErase ? 'rgba(239,68,68,0.18)' : `${rgbaToHex(foregroundColor)}33`}
+                      stroke="#000000"
+                      strokeWidth={2}
+                    />
+                    <rect
+                      x={rx}
+                      y={ry}
+                      width={s * cellPx}
+                      height={s * cellPx}
+                      fill="none"
+                      stroke={pixelMaskErase ? '#fca5a5' : '#ffffff'}
+                      strokeWidth={1}
+                    />
+                  </g>
+                );
+              })()}
           </svg>
         )}
 
         {/* Floating Selection Action Bar (shown right next to the selection when finished drawing) */}
-        {activeDoc?.selection && !isDraggingSelection && !dragBox && lassoPreview.length === 0 && (() => {
+        {activeDoc?.selection && !isPixelMask && !isDraggingSelection && !dragBox && lassoPreview.length === 0 && (() => {
           const sel = activeDoc.selection;
           const left = Math.max(8, Math.min(viewportSize.width - 390, docLeftScreen + sel.x * viewport.zoom));
           const rawTop = docTopScreen + (sel.y + sel.height) * viewport.zoom + 8;

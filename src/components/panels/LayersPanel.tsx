@@ -7,6 +7,7 @@ import {
   Eye,
   EyeOff,
   FolderPlus,
+  Grid3X3,
   Lock,
   Paintbrush,
   PenTool,
@@ -15,6 +16,7 @@ import {
 } from 'lucide-react';
 import { BLEND_MODE_OPTIONS, type BlendMode } from '../../types';
 import { useDocumentStore } from '../../store/documentStore';
+import { useUIStore } from '../../store/uiStore';
 
 export const LayersPanel: React.FC = () => {
   const [filterText, setFilterText] = useState('');
@@ -38,6 +40,7 @@ export const LayersPanel: React.FC = () => {
   const setLayerFillOpacity = useDocumentStore((s) => s.setLayerFillOpacity);
   const renameLayer = useDocumentStore((s) => s.renameLayer);
   const moveLayerOrder = useDocumentStore((s) => s.moveLayerOrder);
+  const setActiveModal = useUIStore((s) => s.setActiveModal);
 
   if (!activeDoc) return null;
 
@@ -228,7 +231,13 @@ export const LayersPanel: React.FC = () => {
                     />
                   ) : (
                     <span className="text-[9px] font-mono-tabular text-[#71717a]">
-                      {layer.type === 'group' ? 'GRP' : isVector ? 'VEC' : 'PX'}
+                      {layer.type === 'group'
+                        ? 'GRP'
+                        : layer.type === 'pixel-mask'
+                        ? 'MSK'
+                        : isVector
+                        ? 'VEC'
+                        : 'PX'}
                     </span>
                   )}
                 </div>
@@ -250,7 +259,9 @@ export const LayersPanel: React.FC = () => {
                   ) : (
                     <>
                       <div className="text-[11px] font-medium truncate flex items-center gap-1.5">
-                        {isVector ? (
+                        {layer.type === 'pixel-mask' ? (
+                          <Grid3X3 className="w-3 h-3 text-[#22d3ee] shrink-0" />
+                        ) : isVector ? (
                           <PenTool className="w-3 h-3 text-[#60a5fa] shrink-0" />
                         ) : layer.type === 'raster' ? (
                           <Paintbrush className="w-3 h-3 text-[#a1a1aa] shrink-0" />
@@ -258,7 +269,15 @@ export const LayersPanel: React.FC = () => {
                         <span className="truncate">{layer.name}</span>
                       </div>
                       <div className="text-[10px] text-[#71717a] flex items-center gap-1.5 font-mono-tabular">
-                        <span>{isVector ? `Vektor (${vecObjects.length})` : layer.type === 'group' ? 'Gruppe' : 'Malebene'}</span>
+                        <span>
+                          {layer.type === 'pixel-mask'
+                            ? `Pixelmaske (${layer.pixelMask?.gridWidth ?? 0}×${layer.pixelMask?.gridHeight ?? 0})`
+                            : isVector
+                            ? `Vektor (${vecObjects.length})`
+                            : layer.type === 'group'
+                            ? 'Gruppe'
+                            : 'Malebene'}
+                        </span>
                         <span>·</span>
                         <span>{layer.blendMode}</span>
                         <span>·</span>
@@ -338,6 +357,14 @@ export const LayersPanel: React.FC = () => {
             className="p-1 text-[#a1a1aa] hover:text-white hover:bg-[#2a2a30] rounded-sm cursor-pointer"
           >
             <Copy className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveModal('create-pixel-mask')}
+            title="Neue Pixelmaske"
+            className="p-1 text-[#22d3ee] hover:text-white hover:bg-[#2a2a30] rounded-sm cursor-pointer"
+          >
+            <Grid3X3 className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"

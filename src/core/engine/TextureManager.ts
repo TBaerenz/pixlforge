@@ -83,7 +83,7 @@ export class TextureManager {
     s.revision += 1;
   }
 
-  getOrUploadTexture(layerId: string): WebGLTexture | null {
+  getOrUploadTexture(layerId: string, nearest = false): WebGLTexture | null {
     const gl = this.gl;
     if (!gl) return null;
     const surface = this.surfaces.get(layerId);
@@ -97,14 +97,16 @@ export class TextureManager {
       gl.bindTexture(gl.TEXTURE_2D, tex);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
       this.glTextures.set(layerId, tex);
       surface.dirtyTexture = true;
     }
 
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    const filter = nearest ? gl.NEAREST : gl.LINEAR;
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+
     if (surface.dirtyTexture) {
-      gl.bindTexture(gl.TEXTURE_2D, tex);
       gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 1);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, surface.canvas);
       gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
@@ -114,7 +116,7 @@ export class TextureManager {
     return tex;
   }
 
-  generateLayerThumbnail(layerId: string, maxDim = 44): string | undefined {
+  generateLayerThumbnail(layerId: string, maxDim = 44, nearest = false): string | undefined {
     const s = this.surfaces.get(layerId);
     if (!s) return undefined;
     const scale = Math.min(maxDim / s.width, maxDim / s.height, 1);
@@ -125,6 +127,7 @@ export class TextureManager {
     thumb.height = h;
     const tctx = thumb.getContext('2d');
     if (!tctx) return undefined;
+    tctx.imageSmoothingEnabled = !nearest;
     tctx.drawImage(s.canvas, 0, 0, w, h);
     return thumb.toDataURL('image/png');
   }

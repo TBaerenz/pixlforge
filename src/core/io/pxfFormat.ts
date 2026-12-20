@@ -75,21 +75,25 @@ export async function restoreDocumentFromPxfArchive(
     if (layer.type === 'vector' || layer.type === 'text' || layer.type === 'shape') {
       renderVectorLayerToSurface(layer, docWidth, docHeight);
       layer.thumbnailDataUrl = sharedTextureManager.generateLayerThumbnail(layer.id);
-    } else if (layer.type === 'raster') {
-      const surface = sharedTextureManager.ensureSurface(layer.id, docWidth, docHeight);
-      surface.ctx.clearRect(0, 0, docWidth, docHeight);
+    } else if (layer.type === 'raster' || layer.type === 'pixel-mask') {
+      const isMask = layer.type === 'pixel-mask';
+      const lw = isMask && layer.pixelMask ? Math.max(1, layer.pixelMask.gridWidth) : docWidth;
+      const lh = isMask && layer.pixelMask ? Math.max(1, layer.pixelMask.gridHeight) : docHeight;
+      const surface = sharedTextureManager.ensureSurface(layer.id, lw, lh);
+      surface.ctx.clearRect(0, 0, lw, lh);
       if (item.rasterPngDataUrl) {
         const res = await fetch(item.rasterPngDataUrl);
         const blob = await res.blob();
         const bmp = await createImageBitmap(blob);
         try {
-          surface.ctx.drawImage(bmp, 0, 0);
+          surface.ctx.imageSmoothingEnabled = !isMask;
+          surface.ctx.drawImage(bmp, 0, 0, lw, lh);
         } finally {
           bmp.close();
         }
       }
       sharedTextureManager.markDirty(layer.id);
-      layer.thumbnailDataUrl = sharedTextureManager.generateLayerThumbnail(layer.id);
+      layer.thumbnailDataUrl = sharedTextureManager.generateLayerThumbnail(layer.id, 44, isMask);
     }
     restoredLayers.push(layer);
   }

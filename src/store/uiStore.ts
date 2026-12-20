@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import { immer } from 'zustand/middleware/immer';
 import type { ViewportTransform } from '../types';
 
-export type ActiveModal = 'none' | 'new-document' | 'privacy';
+export type ActiveModal = 'none' | 'new-document' | 'privacy' | 'create-pixel-mask' | 'resize-pixel-mask';
 export type RightPanelTab = 'layers' | 'history' | 'properties' | 'color' | 'info';
 
 export interface CursorSample {
@@ -35,6 +35,7 @@ interface UIState {
   histogram: HistogramBins | null;
   statusNotification: string | null;
   webglActive: boolean;
+  pixelMaskResizeTarget: { layerId: string; initialWidth: number; initialHeight: number } | null;
 
   setViewport: (patch: Partial<ViewportTransform>) => void;
   setViewportSize: (width: number, height: number) => void;
@@ -49,6 +50,7 @@ interface UIState {
   setRightDockWidth: (width: number) => void;
   setActiveRightTab: (tab: RightPanelTab) => void;
   setActiveModal: (modal: ActiveModal) => void;
+  openResizePixelMaskModal: (layerId: string, initialWidth: number, initialHeight: number) => void;
   setCursorSample: (sample: CursorSample) => void;
   setHistogram: (bins: HistogramBins) => void;
   setStatusNotification: (msg: string | null) => void;
@@ -71,6 +73,7 @@ export const useUIStore = create<UIState>()(
     histogram: null,
     statusNotification: null,
     webglActive: true,
+    pixelMaskResizeTarget: null,
 
     setViewport: (patch) =>
       set((state) => {
@@ -159,6 +162,15 @@ export const useUIStore = create<UIState>()(
     setActiveModal: (modal) =>
       set((state) => {
         state.activeModal = modal;
+        if (modal === 'none') {
+          state.pixelMaskResizeTarget = null;
+        }
+      }),
+
+    openResizePixelMaskModal: (layerId, initialWidth, initialHeight) =>
+      set((state) => {
+        state.pixelMaskResizeTarget = { layerId, initialWidth, initialHeight };
+        state.activeModal = 'resize-pixel-mask';
       }),
 
     setCursorSample: (sample) =>
