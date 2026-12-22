@@ -6,6 +6,7 @@ import {
   History,
   Layers,
   Palette,
+  Plus,
   SlidersHorizontal,
 } from 'lucide-react';
 import { useUIStore, type RightPanelTab } from '../../store/uiStore';
@@ -34,6 +35,7 @@ export const RightDock: React.FC = () => {
   const setRightDockOpen = useUIStore((s) => s.setRightDockOpen);
   const setRightDockWidth = useUIStore((s) => s.setRightDockWidth);
   const setActiveRightTab = useUIStore((s) => s.setActiveRightTab);
+  const setActiveModal = useUIStore((s) => s.setActiveModal);
 
   const startResize = (e: React.PointerEvent<HTMLDivElement>) => {
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -55,6 +57,15 @@ export const RightDock: React.FC = () => {
   if (!rightDockOpen) {
     return (
       <aside className="w-9 bg-[#1b1b1f] border-l border-[#34343c] py-2 flex flex-col items-center gap-1.5 shrink-0">
+        <button
+          type="button"
+          onClick={() => setActiveModal('add-layer')}
+          title="Neue Ebene einfügen"
+          aria-label="Neue Ebene einfügen"
+          className="w-7 h-7 rounded-sm flex items-center justify-center bg-[#3b82f6] hover:bg-[#2563eb] text-white cursor-pointer mb-1"
+        >
+          <Plus className="w-4 h-4" />
+        </button>
         {TAB_ITEMS.map((item) => (
           <button
             key={item.id}
@@ -102,14 +113,25 @@ export const RightDock: React.FC = () => {
             ))}
           </Tabs.List>
 
-          <button
-            type="button"
-            onClick={() => setRightDockOpen(false)}
-            title="Panel einklappen"
-            className="p-1 text-[#71717a] hover:text-white cursor-pointer shrink-0"
-          >
-            <ChevronRight className="w-3.5 h-3.5" />
-          </button>
+          <div className="flex items-center gap-0.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setActiveModal('add-layer')}
+              title="Neue Ebene einfügen"
+              aria-label="Neue Ebene einfügen"
+              className="p-1 rounded-sm bg-[#3b82f6] hover:bg-[#2563eb] text-white cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setRightDockOpen(false)}
+              title="Panel einklappen"
+              className="p-1 text-[#71717a] hover:text-white cursor-pointer"
+            >
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
 
         <div className="flex-1 min-h-0 bg-[#212126]">

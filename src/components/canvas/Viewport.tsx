@@ -8,11 +8,19 @@ import {
   applyHealingDab,
   applySelectionClip,
   applySmudgeDab,
+  drawCalligraphySegment,
   floodFillSurface,
   isPointInSelection,
   magicWandSelect,
 } from '../../core/engine/rasterOps';
-import { getVectorObjectBounds, hitTestVectorObject } from '../../core/engine/vectorRenderer';
+import { stampTextureDab } from '../../core/engine/texturePatterns';
+import {
+  SHAPE_LABELS,
+  buildShapePoints,
+  buildVectorShapeObject,
+  getVectorObjectBounds,
+  hitTestVectorObject,
+} from '../../core/engine/vectorRenderer';
 import {
   drawPixelLine,
   getPixelMaskDocRect,
@@ -21,13 +29,18 @@ import {
 } from '../../core/engine/pixelMaskOps';
 import { rgbaToHex } from '../../core/math/color';
 import { interpolateCatmullRom, type StrokeSample } from '../../core/math/Spline';
-import { TOOL_BY_ID } from '../../core/tools/toolRegistry';
+import {
+  TOOL_BY_ID,
+  isFreeformPolygonTool,
+  isShapeDragTool,
+  shapeToolToKind,
+} from '../../core/tools/toolRegistry';
 import { useDocumentStore } from '../../store/documentStore';
 import { useToolStore } from '../../store/toolStore';
 import { useUIStore } from '../../store/uiStore';
 import { Rulers } from './Rulers';
 import type { HistogramData } from '../../core/workers/histogramWorker';
-import type { SelectionState, VectorObject, VectorPoint } from '../../types';
+import type { SelectionState, VectorObject, VectorPoint, VectorShapeKind } from '../../types';
 
 function shiftSelectionState(
   sel: SelectionState,
@@ -113,6 +126,7 @@ export const Viewport: React.FC = () => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const compositorRef = useRef<WebGLCompositor | null>(null);
   const workerRef = useRef<Worker | null>(null);
+  const autoFitRef = useRef<boolean>(true);
 
   const documents = useDocumentStore((s) => s.documents);
   const activeDocumentId = useDocumentStore((s) => s.activeDocumentId);
@@ -138,6 +152,8 @@ export const Viewport: React.FC = () => {
 
   const activeTool = useToolStore((s) => s.activeTool);
   const brush = useToolStore((s) => s.brush);
+  const calligraphy = useToolStore((s) => s.calligraphy);
+  const textureStamp = useToolStore((s) => s.textureStamp);
   const foregroundColor = useToolStore((s) => s.foregroundColor);
   const backgroundColor = useToolStore((s) => s.backgroundColor);
   const moveAutoSelect = useToolStore((s) => s.moveAutoSelect);
@@ -153,6 +169,7 @@ export const Viewport: React.FC = () => {
   const setForegroundColor = useToolStore((s) => s.setForegroundColor);
   const setBackgroundColor = useToolStore((s) => s.setBackgroundColor);
   const setCloneSource = useToolStore((s) => s.setCloneSource);
+  const quickMaskMode = useToolStore((s) => s.quickMaskMode);
   const pixelMaskBrushSize = useToolStore((s) => s.pixelMaskBrushSize);
   const pixelMaskErase = useToolStore((s) => s.pixelMaskErase);
   const pixelMaskShapeFilled = useToolStore((s) => s.pixelMaskShapeFilled);
@@ -162,6 +179,8 @@ export const Viewport: React.FC = () => {
   const viewportSize = useUIStore((s) => s.viewportSize);
   const showRulers = useUIStore((s) => s.showRulers);
   const showGuides = useUIStore((s) => s.showGuides);
+  const snapToGuides = useUIStore((s) => s.snapToGuides);
+  const showPixelGrid = useUIStore((s) => s.showPixelGrid);
   const setViewport = useUIStore((s) => s.setViewport);
   const setViewportSize = useUIStore((s) => s.setViewportSize);
   const zoomByFactor = useUIStore((s) => s.zoomByFactor);
@@ -186,6 +205,11 @@ export const Viewport: React.FC = () => {
     y: number;
     w: number;
     h: number;
+    x0?: number;
+    y0?: number;
+    x1?: number;
+    y1?: number;
+    shapeKind?: VectorShapeKind;
   } | null>(null);
   const [lassoPreview, setLassoPreview] = useState<Array<{ x: number; y: number }>>([]);
   const [gradientLine, setGradientLine] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
@@ -210,6 +234,8 @@ export const Viewport: React.FC = () => {
       | 'none'
       | 'pan'
       | 'brush'
+      | 'calligraphy'
+      | 'texture-stamp'
       | 'pixel-brush'
       | 'pixel-shape'
       | 'retouch'
@@ -300,7 +326,7 @@ export const Viewport: React.FC = () => {
     };
   }, [setWebglActive]);
 
-  // Container resize observer
+  // Container resize observer — automatically fills screen while auto-fit is active
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
@@ -309,30 +335,44 @@ export const Viewport: React.FC = () => {
       const dpr = window.devicePixelRatio || 1;
       setViewportSize(rect.width, rect.height);
       compositorRef.current?.resizeCanvas(rect.width, rect.height, dpr);
+      if (autoFitRef.current && rect.width > 0 && rect.height > 0) {
+        const docState = useDocumentStore.getState();
+        const doc = docState.documents.find((d) => d.id === docState.activeDocumentId);
+        if (doc) {
+          fitToScreen(doc.width, doc.height);
+        }
+      }
     };
     updateSize();
     const ro = new ResizeObserver(updateSize);
     ro.observe(container);
     return () => ro.disconnect();
-  }, [setViewportSize]);
+  }, [setViewportSize, fitToScreen]);
 
-  // Fit active document when switched
+  // Fit active document when switched or rulers toggled while auto-fitting
   useEffect(() => {
+    autoFitRef.current = true;
     if (activeDoc) {
       const timer = setTimeout(() => {
         fitToScreen(activeDoc.width, activeDoc.height);
-      }, 40);
+      }, 20);
       return () => clearTimeout(timer);
     }
     return undefined;
   }, [activeDocumentId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (autoFitRef.current && activeDoc) {
+      fitToScreen(activeDoc.width, activeDoc.height);
+    }
+  }, [showRulers]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Sync compositor state
   useEffect(() => {
     compositorRef.current?.updateState(activeDoc ?? null, viewport);
   }, [activeDoc, viewport, renderNonce]);
 
-  // Pen path completion with Enter / Cancel with Escape
+  // Freeform Polygon completion with Enter / Cancel with Escape
   const commitPenPath = useCallback(() => {
     if (!activeDoc || penPoints.length < 2) {
       setPenPoints([]);
@@ -341,7 +381,7 @@ export const Viewport: React.FC = () => {
     let targetLayerId = activeDoc.activeLayerId;
     const currLayer = activeDoc.layers.find((l) => l.id === targetLayerId);
     if (!currLayer || (currLayer.type !== 'vector' && currLayer.type !== 'shape')) {
-      targetLayerId = addVectorLayer('Vektor-Pfad');
+      targetLayerId = addVectorLayer('Vektor-Polygon');
     }
     if (!targetLayerId) return;
 
@@ -354,24 +394,30 @@ export const Viewport: React.FC = () => {
 
     const obj: VectorObject = {
       id: makeVectorId(),
-      name: 'Bézier-Pfad',
-      kind: 'path',
+      name: 'Polygon',
+      kind: 'polygon',
       x: minX,
       y: minY,
       width: Math.max(4, maxX - minX),
       height: Math.max(4, maxY - minY),
       rotationDeg: 0,
       fill: rgbaToHex(foregroundColor),
-      stroke: rgbaToHex(backgroundColor),
-      strokeWidth: Math.max(2, shapeStrokeWidth),
+      stroke: shapeStrokeWidth > 0 ? rgbaToHex(backgroundColor) : null,
+      strokeWidth: shapeStrokeWidth,
       opacity: 1,
       cornerRadius: 0,
       points: penPoints,
       closed: true,
     };
-    addVectorObject(targetLayerId, obj, 'Pfad erstellen');
+    addVectorObject(targetLayerId, obj, 'Polygon erstellen');
     setPenPoints([]);
   }, [activeDoc, penPoints, addVectorLayer, addVectorObject, foregroundColor, backgroundColor, shapeStrokeWidth]);
+
+  useEffect(() => {
+    if (!isFreeformPolygonTool(activeTool) && penPoints.length > 0) {
+      setPenPoints([]);
+    }
+  }, [activeTool, penPoints.length]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -379,7 +425,7 @@ export const Viewport: React.FC = () => {
         e.preventDefault();
         setSpacePressed(true);
       }
-      if (e.key === 'Enter' && activeTool === 'pen' && penPoints.length >= 2) {
+      if (e.key === 'Enter' && isFreeformPolygonTool(activeTool) && penPoints.length >= 2) {
         e.preventDefault();
         commitPenPath();
       }
@@ -444,6 +490,7 @@ export const Viewport: React.FC = () => {
     const cssX = e.clientX - rect.left;
     const cssY = e.clientY - rect.top;
     if (e.ctrlKey || e.metaKey || Math.abs(e.deltaY) > 0) {
+      autoFitRef.current = false;
       const factor = e.deltaY < 0 ? 1.12 : 0.89;
       zoomByFactor(factor, cssX, cssY);
     }
@@ -984,7 +1031,8 @@ export const Viewport: React.FC = () => {
       return;
     }
 
-    if (activeTool === 'shape-rect') {
+    if (isShapeDragTool(activeTool)) {
+      const resolvedKind = shapeToolToKind(activeTool) ?? shapeKind;
       interactionRef.current = {
         mode: 'shape',
         startClientX: e.clientX,
@@ -998,11 +1046,22 @@ export const Viewport: React.FC = () => {
         samples: [],
         lassoPts: [],
       };
-      setDragBox({ kind: 'shape', x: coords.x, y: coords.y, w: 0, h: 0 });
+      setDragBox({
+        kind: 'shape',
+        x: coords.x,
+        y: coords.y,
+        w: 0,
+        h: 0,
+        x0: coords.x,
+        y0: coords.y,
+        x1: coords.x,
+        y1: coords.y,
+        shapeKind: resolvedKind,
+      });
       return;
     }
 
-    if (activeTool === 'pen') {
+    if (isFreeformPolygonTool(activeTool)) {
       if (penPoints.length >= 3) {
         const first = penPoints[0]!;
         if (Math.hypot(coords.x - first.x, coords.y - first.y) < 12 / viewport.zoom) {
@@ -1075,6 +1134,99 @@ export const Viewport: React.FC = () => {
       return;
     }
 
+    // Texturstempel tool on active raster layer
+    if (activeTool === 'texture-stamp') {
+      const layer = getActiveRasterLayer();
+      if (!layer) return;
+      const surface = sharedTextureManager.ensureSurface(layer.id, activeDoc.width, activeDoc.height);
+      const beforeImage = sharedTextureManager.cloneSurfaceData(layer.id);
+      const lx = coords.x - layer.transform.x;
+      const ly = coords.y - layer.transform.y;
+      stampTextureDab(
+        surface.ctx,
+        lx,
+        ly,
+        textureStamp.size * 0.5,
+        textureStamp.hardness,
+        textureStamp.opacity / 100,
+        textureStamp.preset,
+        textureStamp.scale,
+        activeDoc.selection,
+        textureStamp.customDataUrl
+      );
+      sharedTextureManager.markDirty(layer.id);
+      compositorRef.current?.requestRender();
+
+      if (textureStamp.mode === 'stamp') {
+        const afterImage = sharedTextureManager.cloneSurfaceData(layer.id);
+        if (beforeImage && afterImage) {
+          commitRasterStroke(layer.id, 'Texturstempel', 'texture-stamp', beforeImage, afterImage);
+        }
+        return;
+      }
+
+      interactionRef.current = {
+        mode: 'texture-stamp',
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        startDocX: coords.x,
+        startDocY: coords.y,
+        startPanX: 0,
+        startPanY: 0,
+        layerId: layer.id,
+        beforeImage,
+        moveAccumX: 0,
+        moveAccumY: 0,
+        samples: [],
+        lassoPts: [],
+        lastDocPt: { x: lx, y: ly },
+      };
+      return;
+    }
+
+    // Calligraphy Zeichenstift tool on active raster layer
+    if (activeTool === 'pen') {
+      const layer = getActiveRasterLayer();
+      if (!layer) return;
+      const surface = sharedTextureManager.ensureSurface(layer.id, activeDoc.width, activeDoc.height);
+      const beforeImage = sharedTextureManager.cloneSurfaceData(layer.id);
+      const pressure = e.pointerType === 'pen' && e.pressure > 0 ? e.pressure : 1;
+      const localX = coords.x - layer.transform.x;
+      const localY = coords.y - layer.transform.y;
+      const sample: StrokeSample = { x: localX, y: localY, pressure };
+      drawCalligraphySegment(
+        surface.ctx,
+        sample,
+        sample,
+        calligraphy.size,
+        calligraphy.angleDeg,
+        calligraphy.thicknessPct,
+        foregroundColor,
+        calligraphy.opacity,
+        calligraphy.pressureSize,
+        activeDoc.selection
+      );
+      sharedTextureManager.markDirty(layer.id);
+      compositorRef.current?.requestRender();
+
+      interactionRef.current = {
+        mode: 'calligraphy',
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        startDocX: coords.x,
+        startDocY: coords.y,
+        startPanX: 0,
+        startPanY: 0,
+        layerId: layer.id,
+        beforeImage,
+        moveAccumX: 0,
+        moveAccumY: 0,
+        samples: [sample],
+        lassoPts: [],
+      };
+      return;
+    }
+
     // Brush / Eraser painting on active raster layer
     if (activeTool === 'brush' || activeTool === 'eraser') {
       const layer = getActiveRasterLayer();
@@ -1127,6 +1279,7 @@ export const Viewport: React.FC = () => {
 
     const inter = interactionRef.current;
     if (inter.mode === 'pan') {
+      autoFitRef.current = false;
       setViewport({
         panX: inter.startPanX + (e.clientX - inter.startClientX),
         panY: inter.startPanY + (e.clientY - inter.startClientY),
@@ -1177,9 +1330,30 @@ export const Viewport: React.FC = () => {
       return;
     }
 
+    const snapEdgeDelta = (edges: number[], axis: 'x' | 'y'): number => {
+      if (!snapToGuides || !activeDoc || activeDoc.guides.length === 0) return 0;
+      const threshold = 6 / Math.max(0.1, viewport.zoom);
+      let bestDelta = 0;
+      let bestDist = threshold + 0.0001;
+      for (const g of activeDoc.guides) {
+        if (g.axis !== axis) continue;
+        for (const edge of edges) {
+          const dist = Math.abs(g.position - edge);
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestDelta = g.position - edge;
+          }
+        }
+      }
+      return bestDelta;
+    };
+
     if (inter.mode === 'move-vector' && inter.layerId && inter.vectorObjId && inter.origVecBounds) {
-      const dx = coords.x - inter.startDocX;
-      const dy = coords.y - inter.startDocY;
+      let dx = coords.x - inter.startDocX;
+      let dy = coords.y - inter.startDocY;
+      const b = inter.origVecBounds;
+      dx += snapEdgeDelta([b.x + dx, b.x + b.width * 0.5 + dx, b.x + b.width + dx], 'x');
+      dy += snapEdgeDelta([b.y + dy, b.y + b.height * 0.5 + dy, b.y + b.height + dy], 'y');
       const layer = activeDoc?.layers.find((l) => l.id === inter.layerId);
       const obj = layer?.vectorObjects?.find((o) => o.id === inter.vectorObjId);
       if (obj) {
@@ -1192,16 +1366,16 @@ export const Viewport: React.FC = () => {
               y: pt.y + dy,
             }));
             updateVectorObjectLive(inter.layerId, inter.vectorObjId, {
-              x: inter.origVecBounds.x + dx,
-              y: inter.origVecBounds.y + dy,
+              x: b.x + dx,
+              y: b.y + dy,
               points: shifted,
             });
             return;
           }
         }
         updateVectorObjectLive(inter.layerId, inter.vectorObjId, {
-          x: Math.round(inter.origVecBounds.x + dx),
-          y: Math.round(inter.origVecBounds.y + dy),
+          x: Math.round(b.x + dx),
+          y: Math.round(b.y + dy),
         });
       }
       return;
@@ -1238,9 +1412,12 @@ export const Viewport: React.FC = () => {
     }
 
     if (inter.mode === 'move-selection' && inter.origSelection) {
-      const dx = Math.round(coords.x - inter.startDocX);
-      const dy = Math.round(coords.y - inter.startDocY);
-      setSelection(shiftSelectionState(inter.origSelection, dx, dy, false));
+      const s = inter.origSelection;
+      let dx = coords.x - inter.startDocX;
+      let dy = coords.y - inter.startDocY;
+      dx += snapEdgeDelta([s.x + dx, s.x + s.width * 0.5 + dx, s.x + s.width + dx], 'x');
+      dy += snapEdgeDelta([s.y + dy, s.y + s.height * 0.5 + dy, s.y + s.height + dy], 'y');
+      setSelection(shiftSelectionState(s, Math.round(dx), Math.round(dy), false));
       return;
     }
 
@@ -1266,8 +1443,17 @@ export const Viewport: React.FC = () => {
     }
 
     if (inter.mode === 'move-layer' && inter.layerId) {
-      const dxDoc = (e.clientX - inter.startClientX) / viewport.zoom;
-      const dyDoc = (e.clientY - inter.startClientY) / viewport.zoom;
+      let dxDoc = (e.clientX - inter.startClientX) / viewport.zoom;
+      let dyDoc = (e.clientY - inter.startClientY) / viewport.zoom;
+      if (snapToGuides && activeDoc && activeDoc.guides.length > 0) {
+        const layer = activeDoc.layers.find((l) => l.id === inter.layerId);
+        if (layer) {
+          const baseX = layer.transform.x - inter.moveAccumX;
+          const baseY = layer.transform.y - inter.moveAccumY;
+          dxDoc += snapEdgeDelta([baseX + dxDoc, baseX + activeDoc.width * 0.5 + dxDoc, baseX + activeDoc.width + dxDoc], 'x');
+          dyDoc += snapEdgeDelta([baseY + dyDoc, baseY + activeDoc.height * 0.5 + dyDoc, baseY + activeDoc.height + dyDoc], 'y');
+        }
+      }
       const stepX = dxDoc - inter.moveAccumX;
       const stepY = dyDoc - inter.moveAccumY;
       inter.moveAccumX = dxDoc;
@@ -1289,7 +1475,19 @@ export const Viewport: React.FC = () => {
           : activeTool === 'marquee-ellipse'
           ? 'marquee-ellipse'
           : 'marquee-rect';
-      setDragBox({ kind, x, y, w, h });
+      const resolvedShapeKind = inter.mode === 'shape' ? shapeToolToKind(activeTool) ?? shapeKind : undefined;
+      setDragBox({
+        kind,
+        x,
+        y,
+        w,
+        h,
+        x0: inter.startDocX,
+        y0: inter.startDocY,
+        x1: coords.x,
+        y1: coords.y,
+        shapeKind: resolvedShapeKind,
+      });
       return;
     }
 
@@ -1323,6 +1521,88 @@ export const Viewport: React.FC = () => {
         applyCloneDab(surface.ctx, sx, sy, lx, ly, rad, op);
       }
       inter.lastDocPt = { x: lx, y: ly };
+      sharedTextureManager.markDirty(inter.layerId);
+      compositorRef.current?.requestRender();
+      return;
+    }
+
+    if (inter.mode === 'texture-stamp' && inter.layerId && activeDoc) {
+      const layer = activeDoc.layers.find((l) => l.id === inter.layerId);
+      const surface = sharedTextureManager.getSurface(inter.layerId);
+      if (!layer || !surface) return;
+      const lx = coords.x - layer.transform.x;
+      const ly = coords.y - layer.transform.y;
+      const prev = inter.lastDocPt ?? { x: lx, y: ly };
+      const dist = Math.hypot(lx - prev.x, ly - prev.y);
+      const step = Math.max(4, textureStamp.size * 0.22);
+      if (dist >= step) {
+        const steps = Math.max(1, Math.floor(dist / step));
+        for (let i = 1; i <= steps; i++) {
+          const t = i / steps;
+          stampTextureDab(
+            surface.ctx,
+            prev.x + (lx - prev.x) * t,
+            prev.y + (ly - prev.y) * t,
+            textureStamp.size * 0.5,
+            textureStamp.hardness,
+            textureStamp.opacity / 100,
+            textureStamp.preset,
+            textureStamp.scale,
+            activeDoc.selection,
+            textureStamp.customDataUrl
+          );
+        }
+        inter.lastDocPt = { x: lx, y: ly };
+        sharedTextureManager.markDirty(inter.layerId);
+        compositorRef.current?.requestRender();
+      }
+      return;
+    }
+
+    if (inter.mode === 'calligraphy' && inter.layerId && activeDoc) {
+      const layer = activeDoc.layers.find((l) => l.id === inter.layerId);
+      const surface = sharedTextureManager.getSurface(inter.layerId);
+      if (!layer || !surface) return;
+
+      const pressure = e.pointerType === 'pen' && e.pressure > 0 ? e.pressure : 1;
+      const next: StrokeSample = {
+        x: coords.x - layer.transform.x,
+        y: coords.y - layer.transform.y,
+        pressure,
+      };
+      const samples = inter.samples;
+      const prev = samples[samples.length - 1] ?? next;
+      const drawSeg = (a: StrokeSample, b: StrokeSample) =>
+        drawCalligraphySegment(
+          surface.ctx,
+          a,
+          b,
+          calligraphy.size,
+          calligraphy.angleDeg,
+          calligraphy.thicknessPct,
+          foregroundColor,
+          calligraphy.opacity,
+          calligraphy.pressureSize,
+          activeDoc.selection
+        );
+
+      if (calligraphy.smoothing > 15 && samples.length >= 3) {
+        const p0 = samples[samples.length - 3]!;
+        const p1 = samples[samples.length - 2]!;
+        const p2 = samples[samples.length - 1]!;
+        const p3 = next;
+        let last = p1;
+        for (let t = 0.25; t <= 1; t += 0.25) {
+          const pt = interpolateCatmullRom(p0, p1, p2, p3, t);
+          drawSeg(last, pt);
+          last = pt;
+        }
+        drawSeg(p2, next);
+      } else {
+        drawSeg(prev, next);
+      }
+
+      samples.push(next);
       sharedTextureManager.markDirty(inter.layerId);
       compositorRef.current?.requestRender();
       return;
@@ -1407,8 +1687,7 @@ export const Viewport: React.FC = () => {
         sharedTextureManager.markDirty(inter.layerId);
         const afterImage = sharedTextureManager.cloneSurfaceData(inter.layerId);
         if (afterImage) {
-          const shapeLabel =
-            shapeKind === 'ellipse' ? 'Ellipse' : shapeKind === 'polygon' ? 'Polygon' : 'Rechteck';
+          const shapeLabel = SHAPE_LABELS[shapeKind];
           commitRasterStroke(
             inter.layerId,
             `Pixelmaske ${shapeLabel}`,
@@ -1423,7 +1702,14 @@ export const Viewport: React.FC = () => {
         compositorRef.current?.requestRender();
       }
       setPixelShapeDrag(null);
-    } else if ((inter.mode === 'brush' || inter.mode === 'retouch') && inter.layerId && inter.beforeImage) {
+    } else if (
+      (inter.mode === 'brush' ||
+        inter.mode === 'retouch' ||
+        inter.mode === 'calligraphy' ||
+        inter.mode === 'texture-stamp') &&
+      inter.layerId &&
+      inter.beforeImage
+    ) {
       const afterImage = sharedTextureManager.cloneSurfaceData(inter.layerId);
       if (afterImage) {
         const label = TOOL_BY_ID[activeTool].label;
@@ -1547,47 +1833,35 @@ export const Viewport: React.FC = () => {
       }
       setGradientLine(null);
     } else if (inter.mode === 'shape' && dragBox && activeDoc) {
-      if (dragBox.w >= 6 && dragBox.h >= 6) {
+      const resolvedKind = dragBox.shapeKind ?? shapeToolToKind(activeTool) ?? shapeKind;
+      const lineLen = Math.hypot(
+        (dragBox.x1 ?? dragBox.x + dragBox.w) - (dragBox.x0 ?? dragBox.x),
+        (dragBox.y1 ?? dragBox.y + dragBox.h) - (dragBox.y0 ?? dragBox.y)
+      );
+      const valid = resolvedKind === 'line' ? lineLen >= 6 : dragBox.w >= 6 && dragBox.h >= 6;
+      if (valid) {
         const layerId = ensureActiveVectorLayerId();
         if (layerId) {
-          const rx = Math.round(dragBox.x);
-          const ry = Math.round(dragBox.y);
-          const rw = Math.round(dragBox.w);
-          const rh = Math.round(dragBox.h);
-          let points: VectorPoint[] | undefined;
-          if (shapeKind === 'polygon') {
-            const cx = rx + rw * 0.5;
-            const cy = ry + rh * 0.5;
-            const radX = rw * 0.5;
-            const radY = rh * 0.5;
-            points = Array.from({ length: 6 }, (_, i) => {
-              const a = (i / 6) * Math.PI * 2 - Math.PI / 2;
-              return { x: cx + Math.cos(a) * radX, y: cy + Math.sin(a) * radY };
-            });
-          }
-
-          const obj: VectorObject = {
+          const obj = buildVectorShapeObject({
             id: makeVectorId(),
-            name:
-              shapeKind === 'ellipse'
-                ? 'Ellipse'
-                : shapeKind === 'polygon'
-                ? 'Polygon'
-                : 'Rechteck',
-            kind: shapeKind,
-            x: rx,
-            y: ry,
-            width: rw,
-            height: rh,
-            rotationDeg: 0,
-            fill: rgbaToHex(foregroundColor),
-            stroke: shapeStrokeWidth > 0 ? rgbaToHex(backgroundColor) : null,
+            shapeKind: resolvedKind,
+            x: dragBox.x,
+            y: dragBox.y,
+            width: dragBox.w,
+            height: dragBox.h,
+            lineStart:
+              dragBox.x0 !== undefined && dragBox.y0 !== undefined
+                ? { x: dragBox.x0, y: dragBox.y0 }
+                : undefined,
+            lineEnd:
+              dragBox.x1 !== undefined && dragBox.y1 !== undefined
+                ? { x: dragBox.x1, y: dragBox.y1 }
+                : undefined,
+            fillHex: rgbaToHex(foregroundColor),
+            strokeHex: shapeStrokeWidth > 0 ? rgbaToHex(backgroundColor) : null,
             strokeWidth: shapeStrokeWidth,
-            opacity: 1,
-            cornerRadius: shapeKind === 'rect' ? shapeCornerRadius : 0,
-            points,
-            closed: true,
-          };
+            cornerRadius: shapeCornerRadius,
+          });
           addVectorObject(layerId, obj, `${obj.name} zeichnen`);
         }
       }
@@ -1649,6 +1923,9 @@ export const Viewport: React.FC = () => {
       activeTool === 'clone-stamp' ||
       activeTool === 'smudge' ||
       activeTool === 'dodge');
+
+  const isCalligraphyCursor = !spacePressed && !isPixelMask && activeTool === 'pen';
+  const isTextureStampCursor = !spacePressed && !isPixelMask && activeTool === 'texture-stamp';
 
   const cursorCss = spacePressed ? 'grab' : TOOL_BY_ID[activeTool].cursor;
 
@@ -1763,7 +2040,7 @@ export const Viewport: React.FC = () => {
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerUp}
           onDoubleClick={() => {
-            if (activeTool === 'pen' && penPoints.length >= 2) commitPenPath();
+            if (isFreeformPolygonTool(activeTool) && penPoints.length >= 2) commitPenPath();
           }}
           style={{ cursor: cursorCss }}
           className="w-full h-full block touch-none"
@@ -1813,8 +2090,19 @@ export const Viewport: React.FC = () => {
               const by = docTopScreen + dragBox.y * viewport.zoom;
               const bw = dragBox.w * viewport.zoom;
               const bh = dragBox.h * viewport.zoom;
-              if (dragBox.kind === 'marquee-ellipse') {
-                return <ellipse cx={bx + bw / 2} cy={by + bh / 2} rx={bw / 2} ry={bh / 2} fill="rgba(59,130,246,0.12)" stroke="#60a5fa" strokeWidth={1.2} strokeDasharray="4 4" />;
+              if (dragBox.kind === 'marquee-ellipse' || (dragBox.kind === 'shape' && dragBox.shapeKind === 'ellipse')) {
+                return <ellipse cx={bx + bw / 2} cy={by + bh / 2} rx={bw / 2} ry={bh / 2} fill="rgba(59,130,246,0.12)" stroke="#60a5fa" strokeWidth={1.5} strokeDasharray="4 4" />;
+              }
+              if (dragBox.kind === 'shape' && dragBox.shapeKind === 'line') {
+                const x1 = docLeftScreen + (dragBox.x0 ?? dragBox.x) * viewport.zoom;
+                const y1 = docTopScreen + (dragBox.y0 ?? dragBox.y) * viewport.zoom;
+                const x2 = docLeftScreen + (dragBox.x1 ?? dragBox.x + dragBox.w) * viewport.zoom;
+                const y2 = docTopScreen + (dragBox.y1 ?? dragBox.y + dragBox.h) * viewport.zoom;
+                return <line x1={x1} y1={y1} x2={x2} y2={y2} stroke="#60a5fa" strokeWidth={Math.max(2, shapeStrokeWidth * viewport.zoom * 0.4)} strokeLinecap="round" strokeDasharray="5 4" />;
+              }
+              if (dragBox.kind === 'shape' && dragBox.shapeKind && dragBox.shapeKind !== 'rect') {
+                const pts = buildShapePoints(dragBox.shapeKind, bx, by, bw, bh).map((p) => `${p.x},${p.y}`).join(' ');
+                return <polygon points={pts} fill="rgba(59,130,246,0.12)" stroke="#60a5fa" strokeWidth={1.5} strokeDasharray="4 4" />;
               }
               return (
                 <rect
@@ -1822,6 +2110,7 @@ export const Viewport: React.FC = () => {
                   y={by}
                   width={bw}
                   height={bh}
+                  rx={dragBox.kind === 'shape' && dragBox.shapeKind === 'rect' ? Math.min(shapeCornerRadius * viewport.zoom, Math.min(bw, bh) * 0.5) : 0}
                   fill={dragBox.kind === 'crop' ? 'rgba(255,255,255,0.06)' : 'rgba(59,130,246,0.12)'}
                   stroke={dragBox.kind === 'crop' ? '#facc15' : '#60a5fa'}
                   strokeWidth={1.5}
@@ -1967,6 +2256,31 @@ export const Viewport: React.FC = () => {
                   />
                 );
               }
+              if (shapeKind === 'line') {
+                return (
+                  <line
+                    x1={mx + (pixelShapeDrag.x0 + 0.5) * cellPx}
+                    y1={my + (pixelShapeDrag.y0 + 0.5) * cellPx}
+                    x2={mx + (pixelShapeDrag.x1 + 0.5) * cellPx}
+                    y2={my + (pixelShapeDrag.y1 + 0.5) * cellPx}
+                    stroke={strokeCol}
+                    strokeWidth={1.5}
+                    strokeDasharray="4 3"
+                  />
+                );
+              }
+              if (shapeKind !== 'rect') {
+                const pts = buildShapePoints(shapeKind, sx, sy, sw, sh).map((p) => `${p.x},${p.y}`).join(' ');
+                return (
+                  <polygon
+                    points={pts}
+                    fill={pixelMaskShapeFilled ? `${strokeCol}33` : 'none'}
+                    stroke={strokeCol}
+                    strokeWidth={1.5}
+                    strokeDasharray="4 3"
+                  />
+                );
+              }
               return (
                 <rect
                   x={sx}
@@ -2033,12 +2347,113 @@ export const Viewport: React.FC = () => {
                   </g>
                 );
               })()}
+            {/* Global Pixel Grid Overlay on standard documents when zoomed in >= 400% */}
+            {showPixelGrid && !isPixelMask && viewport.zoom >= 4 && (() => {
+              const cellPx = viewport.zoom;
+              const patId = `pf-doc-pixel-grid-${activeDoc.id}`;
+              return (
+                <g>
+                  <defs>
+                    <pattern
+                      id={patId}
+                      x={docLeftScreen}
+                      y={docTopScreen}
+                      width={cellPx}
+                      height={cellPx}
+                      patternUnits="userSpaceOnUse"
+                    >
+                      <path
+                        d={`M ${cellPx} 0 L 0 0 0 ${cellPx}`}
+                        fill="none"
+                        stroke="rgba(255,255,255,0.16)"
+                        strokeWidth={0.75}
+                      />
+                    </pattern>
+                  </defs>
+                  <rect
+                    x={docLeftScreen}
+                    y={docTopScreen}
+                    width={activeDoc.width * viewport.zoom}
+                    height={activeDoc.height * viewport.zoom}
+                    fill={`url(#${patId})`}
+                  />
+                </g>
+              );
+            })()}
+
+            {/* Quick-Mask Mode Translucent Red Overlay */}
+            {quickMaskMode && !isPixelMask && (() => {
+              const dw = activeDoc.width * viewport.zoom;
+              const dh = activeDoc.height * viewport.zoom;
+              const sel = activeDoc.selection;
+              const maskId = `pf-qm-mask-${activeDoc.id}`;
+              return (
+                <g>
+                  <defs>
+                    <mask id={maskId}>
+                      <rect x={docLeftScreen} y={docTopScreen} width={dw} height={dh} fill="#ffffff" />
+                      {sel?.shape === 'ellipse' && (
+                        <ellipse
+                          cx={docLeftScreen + (sel.x + sel.width * 0.5) * viewport.zoom}
+                          cy={docTopScreen + (sel.y + sel.height * 0.5) * viewport.zoom}
+                          rx={(sel.width * 0.5) * viewport.zoom}
+                          ry={(sel.height * 0.5) * viewport.zoom}
+                          fill="#000000"
+                        />
+                      )}
+                      {sel?.shape === 'polygon' && sel.points && sel.points.length >= 3 && (
+                        <polygon
+                          points={sel.points
+                            .map((p) => `${docLeftScreen + p.x * viewport.zoom},${docTopScreen + p.y * viewport.zoom}`)
+                            .join(' ')}
+                          fill="#000000"
+                        />
+                      )}
+                      {sel && sel.shape !== 'ellipse' && sel.shape !== 'polygon' && (
+                        <rect
+                          x={docLeftScreen + sel.x * viewport.zoom}
+                          y={docTopScreen + sel.y * viewport.zoom}
+                          width={sel.width * viewport.zoom}
+                          height={sel.height * viewport.zoom}
+                          fill="#000000"
+                        />
+                      )}
+                    </mask>
+                  </defs>
+                  <rect
+                    x={docLeftScreen}
+                    y={docTopScreen}
+                    width={dw}
+                    height={dh}
+                    fill="rgba(239, 68, 68, 0.28)"
+                    mask={`url(#${maskId})`}
+                  />
+                  <rect
+                    x={docLeftScreen}
+                    y={docTopScreen}
+                    width={dw}
+                    height={dh}
+                    fill="none"
+                    stroke="rgba(248, 113, 113, 0.85)"
+                    strokeWidth={1.5}
+                  />
+                </g>
+              );
+            })()}
           </svg>
+        )}
+
+        {/* Quick-Mask Indicator Badge */}
+        {quickMaskMode && !isPixelMask && (
+          <div className="pointer-events-none absolute top-7 left-7 z-20 px-2 py-0.5 rounded-sm bg-[#7f1d1d]/85 border border-[#ef4444]/70 text-[10px] font-medium text-[#fecaca]">
+            Quick-Mask-Modus (Q)
+          </div>
         )}
 
         {/* Floating Selection Action Bar (shown right next to the selection when finished drawing) */}
         {activeDoc?.selection && !isPixelMask && !isDraggingSelection && !dragBox && lassoPreview.length === 0 && (() => {
           const sel = activeDoc.selection;
+          const isRaster = activeLayer?.type === 'raster';
           const left = Math.max(8, Math.min(viewportSize.width - 390, docLeftScreen + sel.x * viewport.zoom));
           const rawTop = docTopScreen + (sel.y + sel.height) * viewport.zoom + 8;
           const top =
@@ -2053,15 +2468,19 @@ export const Viewport: React.FC = () => {
             >
               <button
                 type="button"
+                disabled={!isRaster}
+                title={isRaster ? 'Auswahl mit Vordergrundfarbe füllen' : 'Nur auf Malebenen (Raster) verfügbar'}
                 onClick={() => fillSelection(foregroundColor)}
-                className="px-2 py-0.5 text-[11px] bg-[#2a2a30] hover:bg-[#3b82f6] text-[#ececef] hover:text-white rounded-sm cursor-pointer whitespace-nowrap"
+                className="px-2 py-0.5 text-[11px] bg-[#2a2a30] hover:bg-[#3b82f6] text-[#ececef] hover:text-white rounded-sm cursor-pointer whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 Füllen
               </button>
               <button
                 type="button"
+                disabled={!isRaster}
+                title={isRaster ? 'Auswahl auf neue Ebene kopieren (Strg+J)' : 'Nur auf Malebenen (Raster) verfügbar'}
                 onClick={copySelectionToNewLayer}
-                className="px-2 py-0.5 text-[11px] bg-[#2a2a30] hover:bg-[#3b82f6] text-[#ececef] hover:text-white rounded-sm cursor-pointer whitespace-nowrap"
+                className="px-2 py-0.5 text-[11px] bg-[#2a2a30] hover:bg-[#3b82f6] text-[#ececef] hover:text-white rounded-sm cursor-pointer whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 Auf neue Ebene
               </button>
@@ -2086,8 +2505,10 @@ export const Viewport: React.FC = () => {
               </button>
               <button
                 type="button"
+                disabled={!isRaster}
+                title={isRaster ? 'Pixel in der Auswahl löschen (Entf)' : 'Nur auf Malebenen (Raster) verfügbar'}
                 onClick={deleteSelectionPixels}
-                className="px-2 py-0.5 text-[11px] bg-[#7f1d1d]/40 hover:bg-[#991b1b]/70 text-[#fca5a5] rounded-sm cursor-pointer whitespace-nowrap"
+                className="px-2 py-0.5 text-[11px] bg-[#7f1d1d]/40 hover:bg-[#991b1b]/70 text-[#fca5a5] rounded-sm cursor-pointer whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 Löschen
               </button>
@@ -2195,6 +2616,30 @@ export const Viewport: React.FC = () => {
               transform: `translate3d(${cursorOverlay.x}px, ${cursorOverlay.y}px, 0) translate(-50%, -50%)`,
             }}
             className="pointer-events-none absolute top-0 left-0 rounded-full border border-white/80 shadow-[0_0_0_1px_rgba(0,0,0,0.6)] z-10"
+          />
+        )}
+
+        {/* Calligraphy Angled Nib Cursor Preview */}
+        {isCalligraphyCursor && cursorOverlay.visible && (
+          <div
+            style={{
+              width: `${Math.max(6, calligraphy.size * viewport.zoom)}px`,
+              height: `${Math.max(2, calligraphy.size * viewport.zoom * (calligraphy.thicknessPct / 100))}px`,
+              transform: `translate3d(${cursorOverlay.x}px, ${cursorOverlay.y}px, 0) translate(-50%, -50%) rotate(${calligraphy.angleDeg}deg)`,
+            }}
+            className="pointer-events-none absolute top-0 left-0 rounded-full border border-white shadow-[0_0_0_1px_rgba(0,0,0,0.75)] z-10"
+          />
+        )}
+
+        {/* Texture Stamp Cursor Ring */}
+        {isTextureStampCursor && cursorOverlay.visible && (
+          <div
+            style={{
+              width: `${Math.max(8, textureStamp.size * viewport.zoom)}px`,
+              height: `${Math.max(8, textureStamp.size * viewport.zoom)}px`,
+              transform: `translate3d(${cursorOverlay.x}px, ${cursorOverlay.y}px, 0) translate(-50%, -50%)`,
+            }}
+            className="pointer-events-none absolute top-0 left-0 rounded-full border border-dashed border-white shadow-[0_0_0_1px_rgba(0,0,0,0.65)] z-10"
           />
         )}
       </div>

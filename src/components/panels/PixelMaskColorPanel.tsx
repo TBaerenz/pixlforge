@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, Grid3X3 } from 'lucide-react';
+import { ChevronDown, ChevronRight, Grid3X3, Upload } from 'lucide-react';
 import { PIXEL_MASK_PALETTE_25 } from '../../core/engine/pixelMaskOps';
 import { hexToRgba, hsbToRgba, rgbaToHex, rgbaToHsb } from '../../core/math/color';
 import { useDocumentStore } from '../../store/documentStore';
@@ -24,6 +24,7 @@ export const PixelMaskColorPanel: React.FC = () => {
   const setPixelMaskErase = useToolStore((s) => s.setPixelMaskErase);
 
   const openResizePixelMaskModal = useUIStore((s) => s.openResizePixelMaskModal);
+  const openImportPixelMaskModal = useUIStore((s) => s.openImportPixelMaskModal);
 
   const [recentExpanded, setRecentExpanded] = useState(false);
   const [hexDraft, setHexDraft] = useState<string | null>(null);
@@ -387,6 +388,14 @@ export const PixelMaskColorPanel: React.FC = () => {
             className="w-full py-1.5 text-[11px] font-medium bg-[#2a2a30] hover:bg-[#3b82f6] border border-[#3a3a44] text-[#ececef] hover:text-white rounded-sm cursor-pointer transition-colors"
           >
             Größe ändern...
+          </button>
+          <button
+            type="button"
+            onClick={() => openImportPixelMaskModal(activeLayer.id)}
+            className="w-full flex items-center justify-center gap-1.5 py-1.5 text-[11px] font-medium bg-[#0e7490]/25 hover:bg-[#0891b2] border border-[#22d3ee]/50 text-[#a5f3fc] hover:text-white rounded-sm cursor-pointer transition-colors"
+          >
+            <Upload className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">Bild / Pixel importieren...</span>
           </button>
         </div>
       </div>

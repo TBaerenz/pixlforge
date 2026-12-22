@@ -89,18 +89,20 @@ export const PixelMaskResizeModal: React.FC = () => {
     }
   }, [clampedW, clampedH]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Draw crisp live preview
+  // Draw crisp live preview (wait one animation frame so Radix Portal canvas ref is mounted)
   useEffect(() => {
     if (!isOpen || !layer) return;
-    const canvas = previewCanvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
+    let raf = 0;
+    const draw = () => {
+      const canvas = previewCanvasRef.current;
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
 
-    const surf = sharedTextureManager.getSurface(layer.id);
-    const boxW = canvas.width;
-    const boxH = canvas.height;
-    ctx.clearRect(0, 0, boxW, boxH);
+      const surf = sharedTextureManager.getSurface(layer.id);
+      const boxW = canvas.width;
+      const boxH = canvas.height;
+      ctx.clearRect(0, 0, boxW, boxH);
 
     // Subtle dark surround
     ctx.fillStyle = '#141416';
@@ -205,6 +207,9 @@ export const PixelMaskResizeModal: React.FC = () => {
     ctx.strokeStyle = '#3b82f6';
     ctx.lineWidth = 2;
     ctx.strokeRect(nx, ny, nw, nh);
+    };
+    raf = requestAnimationFrame(draw);
+    return () => cancelAnimationFrame(raf);
   }, [isOpen, layer, mode, oldW, oldH, clampedW, clampedH, offsetX, offsetY]);
 
   const handlePreviewPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {

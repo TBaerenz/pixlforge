@@ -2,7 +2,14 @@ import { create } from 'zustand';
 import { immer } from 'zustand/middleware/immer';
 import type { ViewportTransform } from '../types';
 
-export type ActiveModal = 'none' | 'new-document' | 'privacy' | 'create-pixel-mask' | 'resize-pixel-mask';
+export type ActiveModal =
+  | 'none'
+  | 'new-document'
+  | 'privacy'
+  | 'add-layer'
+  | 'create-pixel-mask'
+  | 'resize-pixel-mask'
+  | 'import-pixel-mask';
 export type RightPanelTab = 'layers' | 'history' | 'properties' | 'color' | 'info';
 
 export interface CursorSample {
@@ -36,6 +43,7 @@ interface UIState {
   statusNotification: string | null;
   webglActive: boolean;
   pixelMaskResizeTarget: { layerId: string; initialWidth: number; initialHeight: number } | null;
+  pixelMaskImportTargetLayerId: string | null;
 
   setViewport: (patch: Partial<ViewportTransform>) => void;
   setViewportSize: (width: number, height: number) => void;
@@ -51,6 +59,7 @@ interface UIState {
   setActiveRightTab: (tab: RightPanelTab) => void;
   setActiveModal: (modal: ActiveModal) => void;
   openResizePixelMaskModal: (layerId: string, initialWidth: number, initialHeight: number) => void;
+  openImportPixelMaskModal: (targetLayerId?: string | null) => void;
   setCursorSample: (sample: CursorSample) => void;
   setHistogram: (bins: HistogramBins) => void;
   setStatusNotification: (msg: string | null) => void;
@@ -74,6 +83,7 @@ export const useUIStore = create<UIState>()(
     statusNotification: null,
     webglActive: true,
     pixelMaskResizeTarget: null,
+    pixelMaskImportTargetLayerId: null,
 
     setViewport: (patch) =>
       set((state) => {
@@ -107,13 +117,14 @@ export const useUIStore = create<UIState>()(
 
     fitToScreen: (docWidth, docHeight) =>
       set((state) => {
-        const pad = 48;
-        const availW = Math.max(120, state.viewportSize.width - pad);
-        const availH = Math.max(120, state.viewportSize.height - pad);
-        const z = Math.min(availW / docWidth, availH / docHeight, 2);
+        const rulerOffset = state.showRulers ? 20 : 0;
+        const pad = 12;
+        const availW = Math.max(80, state.viewportSize.width - rulerOffset - pad);
+        const availH = Math.max(80, state.viewportSize.height - rulerOffset - pad);
+        const z = Math.min(availW / Math.max(1, docWidth), availH / Math.max(1, docHeight), 32);
         state.viewport.zoom = Math.max(0.05, Number(z.toFixed(4)));
-        state.viewport.panX = 0;
-        state.viewport.panY = 0;
+        state.viewport.panX = rulerOffset * 0.5;
+        state.viewport.panY = rulerOffset * 0.5;
       }),
 
     resetZoom100: () =>
@@ -164,6 +175,7 @@ export const useUIStore = create<UIState>()(
         state.activeModal = modal;
         if (modal === 'none') {
           state.pixelMaskResizeTarget = null;
+          state.pixelMaskImportTargetLayerId = null;
         }
       }),
 
@@ -171,6 +183,12 @@ export const useUIStore = create<UIState>()(
       set((state) => {
         state.pixelMaskResizeTarget = { layerId, initialWidth, initialHeight };
         state.activeModal = 'resize-pixel-mask';
+      }),
+
+    openImportPixelMaskModal: (targetLayerId = null) =>
+      set((state) => {
+        state.pixelMaskImportTargetLayerId = targetLayerId;
+        state.activeModal = 'import-pixel-mask';
       }),
 
     setCursorSample: (sample) =>

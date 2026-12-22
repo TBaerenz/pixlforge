@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { Redo2, ShieldCheck, Undo2 } from 'lucide-react';
 import { useDocumentStore } from '../../store/documentStore';
@@ -83,6 +83,7 @@ export const MenuBar: React.FC = () => {
   const showPixelGrid = useUIStore((s) => s.showPixelGrid);
   const rightDockOpen = useUIStore((s) => s.rightDockOpen);
   const setActiveModal = useUIStore((s) => s.setActiveModal);
+  const openImportPixelMaskModal = useUIStore((s) => s.openImportPixelMaskModal);
   const zoomByFactor = useUIStore((s) => s.zoomByFactor);
   const fitToScreen = useUIStore((s) => s.fitToScreen);
   const resetZoom100 = useUIStore((s) => s.resetZoom100);
@@ -97,6 +98,9 @@ export const MenuBar: React.FC = () => {
   void historyRevision;
   const historySnap = getHistorySnapshot();
   const activeDoc = documents.find((d) => d.id === activeDocumentId);
+  const activeLayer = activeDoc?.layers.find((l) => l.id === activeDoc.activeLayerId) ?? null;
+  const isPixelMask = activeLayer?.type === 'pixel-mask';
+  const isRasterLayer = activeLayer?.type === 'raster';
 
   const handleOpenFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -181,6 +185,17 @@ export const MenuBar: React.FC = () => {
     setStatusNotification('Bearbeitbare Projektdatei (.pxf) mit allen Ebenen lokal gespeichert.');
   };
 
+  useEffect(() => {
+    const onOpenFile = () => fileInputRef.current?.click();
+    const onExportPng = () => handleExportFlat('image/png');
+    window.addEventListener('pixlforge:open-file', onOpenFile);
+    window.addEventListener('pixlforge:export-png', onExportPng);
+    return () => {
+      window.removeEventListener('pixlforge:open-file', onOpenFile);
+      window.removeEventListener('pixlforge:export-png', onExportPng);
+    };
+  });
+
   const menuProps = (id: string) => ({
     open: openMenu === id,
     onOpenChange: (next: boolean) => {
@@ -240,6 +255,10 @@ export const MenuBar: React.FC = () => {
                   label="Öffnen (Bild oder .pxf Projekt)..."
                   shortcut="Strg+O"
                   onSelect={closeAndRun(() => fileInputRef.current?.click())}
+                />
+                <MenuItem
+                  label="Pixeldatei / Bild in Pixelmaske..."
+                  onSelect={closeAndRun(() => openImportPixelMaskModal(null))}
                 />
                 <MenuSeparator />
                 <MenuItem
@@ -322,6 +341,7 @@ export const MenuBar: React.FC = () => {
                 <MenuItem
                   label="Freistellen / Zuschneiden"
                   shortcut="C"
+                  disabled={!activeDoc || isPixelMask}
                   onSelect={closeAndRun(() => setActiveTool('crop'))}
                 />
                 <MenuItem
@@ -364,18 +384,23 @@ export const MenuBar: React.FC = () => {
                   onSelect={closeAndRun(() => setActiveModal('create-pixel-mask'))}
                 />
                 <MenuItem
+                  label="Pixeldatei / Bild importieren..."
+                  onSelect={closeAndRun(() => openImportPixelMaskModal(null))}
+                />
+                <MenuItem
                   label="Neue Gruppe"
                   onSelect={closeAndRun(() => addGroupLayer())}
                 />
                 <MenuItem
                   label="Ebene duplizieren"
                   shortcut="Strg+J"
+                  disabled={!activeLayer}
                   onSelect={closeAndRun(duplicateActiveLayer)}
                 />
                 <MenuSeparator />
                 <MenuItem
                   label="Aktive Ebene löschen"
-                  disabled={!activeDoc || activeDoc.layers.length <= 1}
+                  disabled={!activeDoc || !activeLayer || activeDoc.layers.length <= 1}
                   onSelect={closeAndRun(deleteActiveLayer)}
                 />
               </DropdownMenu.Content>
@@ -395,6 +420,7 @@ export const MenuBar: React.FC = () => {
                 <MenuItem
                   label="Textwerkzeug aktivieren"
                   shortcut="T"
+                  disabled={!activeDoc || isPixelMask}
                   onSelect={closeAndRun(() => setActiveTool('text'))}
                 />
                 <MenuItem
@@ -445,13 +471,13 @@ export const MenuBar: React.FC = () => {
                 <MenuSeparator />
                 <MenuItem
                   label="Auswahl mit Vordergrundfarbe füllen"
-                  disabled={!activeDoc?.selection}
+                  disabled={!activeDoc?.selection || !isRasterLayer}
                   onSelect={closeAndRun(() => fillSelection(foregroundColor))}
                 />
                 <MenuItem
                   label="Auswahl auf neue Ebene kopieren"
                   shortcut="Strg+J"
-                  disabled={!activeDoc?.selection}
+                  disabled={!activeDoc?.selection || !isRasterLayer}
                   onSelect={closeAndRun(copySelectionToNewLayer)}
                 />
                 <MenuItem
@@ -468,23 +494,26 @@ export const MenuBar: React.FC = () => {
                 <MenuItem
                   label="Auswahl-Pixel löschen"
                   shortcut="Entf"
-                  disabled={!activeDoc?.selection}
+                  disabled={!activeDoc?.selection || !isRasterLayer}
                   onSelect={closeAndRun(deleteSelectionPixels)}
                 />
                 <MenuSeparator />
                 <MenuItem
                   label="Auswahlrechteck"
                   shortcut="M"
+                  disabled={!activeDoc || isPixelMask}
                   onSelect={closeAndRun(() => setActiveTool('marquee-rect'))}
                 />
                 <MenuItem
                   label="Lasso"
                   shortcut="L"
+                  disabled={!activeDoc || isPixelMask}
                   onSelect={closeAndRun(() => setActiveTool('lasso'))}
                 />
                 <MenuItem
                   label="Zauberstab"
                   shortcut="W"
+                  disabled={!activeDoc || isPixelMask}
                   onSelect={closeAndRun(() => setActiveTool('magic-wand'))}
                 />
               </DropdownMenu.Content>
@@ -558,6 +587,7 @@ export const MenuBar: React.FC = () => {
                 />
                 <MenuItem
                   label="Hilfslinien löschen"
+                  disabled={!activeDoc || activeDoc.guides.length === 0}
                   onSelect={closeAndRun(clearGuides)}
                 />
                 <MenuItem

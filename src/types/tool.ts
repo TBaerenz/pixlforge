@@ -9,6 +9,7 @@ export type ToolId =
   | 'healing'
   | 'brush'
   | 'clone-stamp'
+  | 'texture-stamp'
   | 'eraser'
   | 'gradient'
   | 'fill'
@@ -17,6 +18,20 @@ export type ToolId =
   | 'pen'
   | 'text'
   | 'shape-rect'
+  | 'shape-ellipse'
+  | 'shape-triangle'
+  | 'shape-diamond'
+  | 'shape-pentagon'
+  | 'shape-hexagon'
+  | 'shape-polygon'
+  | 'shape-star'
+  | 'shape-star-8'
+  | 'shape-arrow'
+  | 'shape-heart'
+  | 'shape-cross'
+  | 'shape-speech-bubble'
+  | 'shape-chevron'
+  | 'shape-line'
   | 'hand';
 
 export interface ToolDefinition {
@@ -38,7 +53,54 @@ export interface BrushSettings {
   pressureOpacity: boolean;
 }
 
-export type VectorShapeKind = 'rect' | 'ellipse' | 'polygon';
+export interface CalligraphySettings {
+  size: number; // 2..160 px (nib width)
+  angleDeg: number; // -90..90 deg
+  thicknessPct: number; // 5..100 % (flatness ratio)
+  opacity: number; // 1..100 %
+  smoothing: number; // 0..100 %
+  pressureSize: boolean;
+}
+
+export type TexturePresetId =
+  | 'dots'
+  | 'wood'
+  | 'stone'
+  | 'brick'
+  | 'grid'
+  | 'waves'
+  | 'marble'
+  | 'stars'
+  | 'custom';
+
+export interface TextureStampSettings {
+  preset: TexturePresetId;
+  size: number; // 8..300 px
+  scale: number; // 25..300 %
+  opacity: number; // 1..100 %
+  hardness: number; // 0..100 %
+  mode: 'paint' | 'stamp';
+  customDataUrl: string | null;
+  customName: string | null;
+}
+
+export type VectorShapeKind =
+  | 'rect'
+  | 'ellipse'
+  | 'triangle'
+  | 'diamond'
+  | 'pentagon'
+  | 'hexagon'
+  | 'polygon'
+  | 'star'
+  | 'star-8'
+  | 'arrow'
+  | 'heart'
+  | 'cross'
+  | 'speech-bubble'
+  | 'chevron'
+  | 'line';
+
 export type GradientKind = 'linear' | 'radial';
 
 export interface ViewportTransform {

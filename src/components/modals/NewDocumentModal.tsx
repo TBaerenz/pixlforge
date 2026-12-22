@@ -20,9 +20,9 @@ export const NewDocumentModal: React.FC = () => {
   const createDocument = useDocumentStore((s) => s.createDocument);
 
   const [name, setName] = useState('Neues_Projekt.pxf');
-  const [width, setWidth] = useState(1920);
-  const [height, setHeight] = useState(1080);
-  const [dpi, setDpi] = useState(72);
+  const [width, setWidth] = useState('1920');
+  const [height, setHeight] = useState('1080');
+  const [dpi, setDpi] = useState('72');
   const [bitDepth, setBitDepth] = useState<8 | 16>(8);
   const [colorProfile, setColorProfile] = useState<DocumentColorProfile>('sRGB');
   const [bgPreset, setBgPreset] = useState<BackgroundFillPreset>('transparent');
@@ -32,8 +32,9 @@ export const NewDocumentModal: React.FC = () => {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const w = Math.max(1, Math.min(8192, Math.round(width)));
-    const h = Math.max(1, Math.min(8192, Math.round(height)));
+    const w = Math.max(1, Math.min(8192, Math.round(Number(width) || 1920)));
+    const h = Math.max(1, Math.min(8192, Math.round(Number(height) || 1080)));
+    const d = Math.max(72, Math.min(1200, Math.round(Number(dpi) || 72)));
     const bgColor =
       bgPreset === 'transparent'
         ? null
@@ -44,10 +45,10 @@ export const NewDocumentModal: React.FC = () => {
         : customBg;
 
     createDocument({
-      name,
+      name: name.trim() || 'Neues_Projekt.pxf',
       width: w,
       height: h,
-      dpi: Math.max(72, Math.min(1200, Math.round(dpi))),
+      dpi: d,
       bitDepth,
       colorProfile,
       backgroundColor: bgColor,
@@ -65,7 +66,7 @@ export const NewDocumentModal: React.FC = () => {
             <Dialog.Title className="text-[13px] font-semibold text-white">
               Neues Dokument erstellen
             </Dialog.Title>
-            <Dialog.Close className="p-1 text-[#a1a1aa] hover:text-white cursor-pointer">
+            <Dialog.Close className="p-1 text-[#a1a1aa] hover:text-white cursor-pointer" aria-label="Schließen">
               <X className="w-4 h-4" />
             </Dialog.Close>
           </div>
@@ -79,9 +80,9 @@ export const NewDocumentModal: React.FC = () => {
                     key={p.label}
                     type="button"
                     onClick={() => {
-                      setWidth(p.width);
-                      setHeight(p.height);
-                      setDpi(p.dpi);
+                      setWidth(String(p.width));
+                      setHeight(String(p.height));
+                      setDpi(String(p.dpi));
                     }}
                     className="px-2 py-1 text-[11px] bg-[#2a2a30] hover:bg-[#32323a] border border-[#3a3a44] rounded-sm text-[#e4e4e7] cursor-pointer"
                   >
@@ -109,7 +110,8 @@ export const NewDocumentModal: React.FC = () => {
                   min={1}
                   max={8192}
                   value={width}
-                  onChange={(e) => setWidth(Number(e.target.value))}
+                  onChange={(e) => setWidth(e.target.value)}
+                  onBlur={() => setWidth(String(Math.max(1, Math.min(8192, Math.round(Number(width) || 1920)))))}
                   className="w-full bg-[#141416] border border-[#34343c] rounded-sm px-2 py-1.5 font-mono-tabular text-[#ececef] outline-none focus:border-[#3b82f6]"
                 />
               </label>
@@ -120,7 +122,8 @@ export const NewDocumentModal: React.FC = () => {
                   min={1}
                   max={8192}
                   value={height}
-                  onChange={(e) => setHeight(Number(e.target.value))}
+                  onChange={(e) => setHeight(e.target.value)}
+                  onBlur={() => setHeight(String(Math.max(1, Math.min(8192, Math.round(Number(height) || 1080)))))}
                   className="w-full bg-[#141416] border border-[#34343c] rounded-sm px-2 py-1.5 font-mono-tabular text-[#ececef] outline-none focus:border-[#3b82f6]"
                 />
               </label>
@@ -131,7 +134,8 @@ export const NewDocumentModal: React.FC = () => {
                   min={72}
                   max={1200}
                   value={dpi}
-                  onChange={(e) => setDpi(Number(e.target.value))}
+                  onChange={(e) => setDpi(e.target.value)}
+                  onBlur={() => setDpi(String(Math.max(72, Math.min(1200, Math.round(Number(dpi) || 72)))))}
                   className="w-full bg-[#141416] border border-[#34343c] rounded-sm px-2 py-1.5 font-mono-tabular text-[#ececef] outline-none focus:border-[#3b82f6]"
                 />
               </label>

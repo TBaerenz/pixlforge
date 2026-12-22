@@ -18,6 +18,7 @@ import {
   DeleteLayerCommand,
   RasterStrokeCommand,
   ReorderLayerCommand,
+  ReplacePixelMaskCommand,
   ResizePixelMaskCommand,
   UpdateLayerCommand,
   VectorObjectsCommand,
@@ -30,6 +31,7 @@ import { sharedTextureManager } from '../core/engine/TextureManager';
 import { renderVectorLayerToSurface } from '../core/engine/vectorRenderer';
 import { parsePxfFile, serializeDocumentToPxfBlob } from '../core/io/pxfFormat';
 import { saveLastProjectAutosave } from '../core/io/localPrivacy';
+import { seedStarterPixelMask } from '../core/engine/pixelMaskOps';
 
 function createId(): string {
   return crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
@@ -133,53 +135,7 @@ function createInitialDocument(): PixlDocument {
     },
   });
   const pmSurface = sharedTextureManager.ensureSurface(pixelMaskLayer.id, pmSize, pmSize);
-  const pctx = pmSurface.ctx;
-  pctx.imageSmoothingEnabled = false;
-  const putPx = (x: number, y: number, color: string) => {
-    pctx.fillStyle = color;
-    pctx.fillRect(x, y, 1, 1);
-  };
-  // Crisp pixel-art crystal/diamond badge in the lower-left area of the 32x32 mask
-  const gemRows: ReadonlyArray<string> = [
-    '....OOOO....',
-    '...OCCCCO...',
-    '..OCWWBCCO..',
-    '.OCWBBBBCCO.',
-    'OCCCBBBBCCDO',
-    'OBBBBBBBDDDO',
-    '.OBBBBBDDDO.',
-    '..OBBBDDDO..',
-    '...OBDDDO...',
-    '....ODDO....',
-    '.....OO.....',
-  ];
-  const gemColor: Record<string, string> = {
-    O: '#0F172A',
-    C: '#38BDF8',
-    W: '#FFFFFF',
-    B: '#3B82F6',
-    D: '#1D4ED8',
-  };
-  const gx0 = 2;
-  const gy0 = 18;
-  gemRows.forEach((row, ry) => {
-    for (let rx = 0; rx < row.length; rx++) {
-      const ch = row[rx];
-      const col = ch ? gemColor[ch] : undefined;
-      if (col) putPx(gx0 + rx, gy0 + ry, col);
-    }
-  });
-  // Pixel-art star sparkle accent
-  putPx(25, 5, '#FACC15');
-  putPx(24, 6, '#FACC15');
-  putPx(25, 6, '#FFFFFF');
-  putPx(26, 6, '#FACC15');
-  putPx(25, 7, '#FACC15');
-  putPx(28, 10, '#EC4899');
-  putPx(27, 11, '#EC4899');
-  putPx(28, 11, '#FFFFFF');
-  putPx(29, 11, '#EC4899');
-  putPx(28, 12, '#EC4899');
+  seedStarterPixelMask(pmSurface.ctx);
   sharedTextureManager.markDirty(pixelMaskLayer.id);
   pixelMaskLayer.thumbnailDataUrl = sharedTextureManager.generateLayerThumbnail(
     pixelMaskLayer.id,
@@ -256,6 +212,8 @@ interface DocumentStoreState {
   addRasterLayer: (name?: string) => string | null;
   addVectorLayer: (name?: string) => string | null;
   addPixelMaskLayer: (gridWidth: number, gridHeight: number, name?: string) => string | null;
+  importPixelMaskLayer: (imageData: ImageData, name?: string) => string | null;
+  replacePixelMaskLayerImage: (layerId: string, imageData: ImageData, label?: string) => void;
   resizePixelMaskLayer: (
     layerId: string,
     newWidth: number,
@@ -617,6 +575,46 @@ export const useDocumentStore = create<DocumentStoreState>()(
         getOrCreateHistory(doc.id).execute(cmd);
         syncHistory();
         return layer.id;
+      },
+
+      importPixelMaskLayer: (imageData, name) => {
+        const doc = get().getActiveDocument();
+        if (!doc) return null;
+        const gw = Math.max(1, Math.min(2048, imageData.width));
+        const gh = Math.max(1, Math.min(2048, imageData.height));
+        const idx = doc.layers.findIndex((l) => l.id === doc.activeLayerId);
+        const insertIndex = idx === -1 ? doc.layers.length : idx + 1;
+        const layer = makeLayer(name?.trim() || `Pixelmaske ${gw}×${gh}`, 'pixel-mask', {
+          pixelMask: {
+            gridWidth: gw,
+            gridHeight: gh,
+            showGrid: true,
+          },
+        });
+        const cmd = new AddLayerCommand(
+          createDocMutator(doc.id),
+          layer,
+          insertIndex,
+          imageData,
+          `Pixelmaske importiert: ${layer.name} (${gw}×${gh})`
+        );
+        getOrCreateHistory(doc.id).execute(cmd);
+        syncHistory();
+        return layer.id;
+      },
+
+      replacePixelMaskLayerImage: (layerId, imageData, label) => {
+        const doc = get().getActiveDocument();
+        const layer = doc?.layers.find((l) => l.id === layerId);
+        if (!doc || !layer || layer.type !== 'pixel-mask') return;
+        const cmd = new ReplacePixelMaskCommand(
+          createDocMutator(doc.id),
+          layerId,
+          imageData,
+          label
+        );
+        getOrCreateHistory(doc.id).execute(cmd);
+        syncHistory();
       },
 
       resizePixelMaskLayer: (layerId, newWidth, newHeight, mode, offsetX, offsetY) => {

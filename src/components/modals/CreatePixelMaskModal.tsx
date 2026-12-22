@@ -25,19 +25,23 @@ export const CreatePixelMaskModal: React.FC = () => {
   const isOpen = activeModal === 'create-pixel-mask';
 
   const [name, setName] = useState('Pixelmaske');
-  const [gridW, setGridW] = useState(100);
-  const [gridH, setGridH] = useState(100);
+  const [gridW, setGridW] = useState('100');
+  const [gridH, setGridH] = useState('100');
 
   useEffect(() => {
     if (isOpen) {
-      setName(`Pixelmaske ${gridW}×${gridH}`);
+      const w = Math.max(1, Math.min(2048, Math.round(Number(gridW) || 100)));
+      const h = Math.max(1, Math.min(2048, Math.round(Number(gridH) || 100)));
+      setGridW(String(w));
+      setGridH(String(h));
+      setName(`Pixelmaske ${w}×${h}`);
     }
   }, [isOpen]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const w = Math.max(1, Math.min(2048, Math.round(gridW || 100)));
-    const h = Math.max(1, Math.min(2048, Math.round(gridH || 100)));
+    const w = Math.max(1, Math.min(2048, Math.round(Number(gridW) || 100)));
+    const h = Math.max(1, Math.min(2048, Math.round(Number(gridH) || 100)));
     addPixelMaskLayer(w, h, name.trim() || `Pixelmaske ${w}×${h}`);
     if (activeTool !== 'brush' && activeTool !== 'shape-rect') {
       setActiveTool('brush');
@@ -56,7 +60,7 @@ export const CreatePixelMaskModal: React.FC = () => {
               <Grid3X3 className="w-4 h-4 text-[#60a5fa]" />
               Neue Pixelmaske einfügen
             </Dialog.Title>
-            <Dialog.Close className="p-1 text-[#a1a1aa] hover:text-white cursor-pointer">
+            <Dialog.Close className="p-1 text-[#a1a1aa] hover:text-white cursor-pointer" aria-label="Schließen">
               <X className="w-4 h-4" />
             </Dialog.Close>
           </div>
@@ -71,14 +75,14 @@ export const CreatePixelMaskModal: React.FC = () => {
               <span className="block text-[11px] text-[#a1a1aa]">Vorgaben</span>
               <div className="grid grid-cols-3 gap-1.5">
                 {GRID_PRESETS.map((p) => {
-                  const active = gridW === p.w && gridH === p.h;
+                  const active = Number(gridW) === p.w && Number(gridH) === p.h;
                   return (
                     <button
                       key={p.label}
                       type="button"
                       onClick={() => {
-                        setGridW(p.w);
-                        setGridH(p.h);
+                        setGridW(String(p.w));
+                        setGridH(String(p.h));
                         setName(`Pixelmaske ${p.w}×${p.h}`);
                       }}
                       className={`px-2 py-1.5 text-[11px] font-mono-tabular rounded-sm border cursor-pointer transition-colors ${
@@ -112,7 +116,8 @@ export const CreatePixelMaskModal: React.FC = () => {
                   min={1}
                   max={2048}
                   value={gridW}
-                  onChange={(e) => setGridW(Number(e.target.value))}
+                  onChange={(e) => setGridW(e.target.value)}
+                  onBlur={() => setGridW(String(Math.max(1, Math.min(2048, Math.round(Number(gridW) || 100)))))}
                   className="w-full bg-[#141416] border border-[#34343c] rounded-sm px-2.5 py-1.5 font-mono-tabular text-[#ececef] outline-none focus:border-[#3b82f6]"
                 />
               </label>
@@ -123,7 +128,8 @@ export const CreatePixelMaskModal: React.FC = () => {
                   min={1}
                   max={2048}
                   value={gridH}
-                  onChange={(e) => setGridH(Number(e.target.value))}
+                  onChange={(e) => setGridH(e.target.value)}
+                  onBlur={() => setGridH(String(Math.max(1, Math.min(2048, Math.round(Number(gridH) || 100)))))}
                   className="w-full bg-[#141416] border border-[#34343c] rounded-sm px-2.5 py-1.5 font-mono-tabular text-[#ececef] outline-none focus:border-[#3b82f6]"
                 />
               </label>

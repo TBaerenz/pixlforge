@@ -1,7 +1,59 @@
 import React, { useEffect, useState } from 'react';
-import { Grid3X3, Trash2 } from 'lucide-react';
+import { Grid3X3, Trash2, Upload } from 'lucide-react';
 import { useDocumentStore } from '../../store/documentStore';
 import { useUIStore } from '../../store/uiStore';
+
+interface DraftNumberInputProps {
+  value: number;
+  min?: number;
+  max?: number;
+  onCommit: (next: number) => void;
+  className?: string;
+}
+
+const DraftNumberInput: React.FC<DraftNumberInputProps> = ({
+  value,
+  min,
+  max,
+  onCommit,
+  className,
+}) => {
+  const [draft, setDraft] = useState(String(Math.round(value)));
+
+  useEffect(() => {
+    setDraft(String(Math.round(value)));
+  }, [value]);
+
+  const commit = () => {
+    const parsed = parseFloat(draft);
+    if (Number.isNaN(parsed)) {
+      setDraft(String(Math.round(value)));
+      return;
+    }
+    let next = Math.round(parsed);
+    if (min !== undefined) next = Math.max(min, next);
+    if (max !== undefined) next = Math.min(max, next);
+    setDraft(String(next));
+    if (next !== Math.round(value)) {
+      onCommit(next);
+    }
+  };
+
+  return (
+    <input
+      type="number"
+      min={min}
+      max={max}
+      value={draft}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') e.currentTarget.blur();
+      }}
+      className={className}
+    />
+  );
+};
 
 export const PropertiesPanel: React.FC = () => {
   const activeDoc = useDocumentStore((s) =>
@@ -12,6 +64,7 @@ export const PropertiesPanel: React.FC = () => {
   const deleteSelectedVectorObject = useDocumentStore((s) => s.deleteSelectedVectorObject);
   const togglePixelMaskGrid = useDocumentStore((s) => s.togglePixelMaskGrid);
   const openResizePixelMaskModal = useUIStore((s) => s.openResizePixelMaskModal);
+  const openImportPixelMaskModal = useUIStore((s) => s.openImportPixelMaskModal);
 
   const activeLayer = activeDoc?.layers.find((l) => l.id === activeDoc.activeLayerId);
   const selectedObj =
@@ -57,48 +110,36 @@ export const PropertiesPanel: React.FC = () => {
           <div className="grid grid-cols-2 gap-2">
             <label className="space-y-0.5">
               <span className="text-[10px] text-[#a1a1aa]">X (px)</span>
-              <input
-                type="number"
-                value={Math.round(selectedObj.x)}
-                onChange={(e) =>
-                  commitPropChange('Vektor X', { x: Number(e.target.value) || 0 })
-                }
-                className="w-full bg-[#141416] border border-[#34343c] rounded-sm px-1.5 py-1 font-mono-tabular text-[#ececef]"
+              <DraftNumberInput
+                value={selectedObj.x}
+                onCommit={(next) => commitPropChange('Vektor X', { x: next })}
+                className="w-full bg-[#141416] border border-[#34343c] rounded-sm px-1.5 py-1 font-mono-tabular text-[#ececef] outline-none focus:border-[#3b82f6]"
               />
             </label>
             <label className="space-y-0.5">
               <span className="text-[10px] text-[#a1a1aa]">Y (px)</span>
-              <input
-                type="number"
-                value={Math.round(selectedObj.y)}
-                onChange={(e) =>
-                  commitPropChange('Vektor Y', { y: Number(e.target.value) || 0 })
-                }
-                className="w-full bg-[#141416] border border-[#34343c] rounded-sm px-1.5 py-1 font-mono-tabular text-[#ececef]"
+              <DraftNumberInput
+                value={selectedObj.y}
+                onCommit={(next) => commitPropChange('Vektor Y', { y: next })}
+                className="w-full bg-[#141416] border border-[#34343c] rounded-sm px-1.5 py-1 font-mono-tabular text-[#ececef] outline-none focus:border-[#3b82f6]"
               />
             </label>
             <label className="space-y-0.5">
               <span className="text-[10px] text-[#a1a1aa]">Breite (px)</span>
-              <input
-                type="number"
+              <DraftNumberInput
                 min={4}
-                value={Math.round(selectedObj.width)}
-                onChange={(e) =>
-                  commitPropChange('Vektor Breite', { width: Math.max(4, Number(e.target.value) || 4) })
-                }
-                className="w-full bg-[#141416] border border-[#34343c] rounded-sm px-1.5 py-1 font-mono-tabular text-[#ececef]"
+                value={selectedObj.width}
+                onCommit={(next) => commitPropChange('Vektor Breite', { width: next })}
+                className="w-full bg-[#141416] border border-[#34343c] rounded-sm px-1.5 py-1 font-mono-tabular text-[#ececef] outline-none focus:border-[#3b82f6]"
               />
             </label>
             <label className="space-y-0.5">
               <span className="text-[10px] text-[#a1a1aa]">Höhe (px)</span>
-              <input
-                type="number"
+              <DraftNumberInput
                 min={4}
-                value={Math.round(selectedObj.height)}
-                onChange={(e) =>
-                  commitPropChange('Vektor Höhe', { height: Math.max(4, Number(e.target.value) || 4) })
-                }
-                className="w-full bg-[#141416] border border-[#34343c] rounded-sm px-1.5 py-1 font-mono-tabular text-[#ececef]"
+                value={selectedObj.height}
+                onCommit={(next) => commitPropChange('Vektor Höhe', { height: next })}
+                className="w-full bg-[#141416] border border-[#34343c] rounded-sm px-1.5 py-1 font-mono-tabular text-[#ececef] outline-none focus:border-[#3b82f6]"
               />
             </label>
           </div>
@@ -118,7 +159,12 @@ export const PropertiesPanel: React.FC = () => {
               <input
                 type="color"
                 value={selectedObj.stroke ?? '#FFFFFF'}
-                onChange={(e) => commitPropChange('Konturfarbe', { stroke: e.target.value })}
+                onChange={(e) =>
+                  commitPropChange('Konturfarbe', {
+                    stroke: e.target.value,
+                    strokeWidth: selectedObj.strokeWidth > 0 ? selectedObj.strokeWidth : 1,
+                  })
+                }
                 className="w-full h-7 bg-[#141416] border border-[#34343c] rounded-sm cursor-pointer"
               />
             </label>
@@ -127,29 +173,23 @@ export const PropertiesPanel: React.FC = () => {
           <div className="grid grid-cols-2 gap-2">
             <label className="space-y-0.5">
               <span className="text-[10px] text-[#a1a1aa]">Konturstärke (px)</span>
-              <input
-                type="number"
+              <DraftNumberInput
                 min={0}
                 max={64}
                 value={selectedObj.strokeWidth}
-                onChange={(e) =>
-                  commitPropChange('Konturstärke', { strokeWidth: Math.max(0, Number(e.target.value) || 0) })
-                }
-                className="w-full bg-[#141416] border border-[#34343c] rounded-sm px-1.5 py-1 font-mono-tabular text-[#ececef]"
+                onCommit={(next) => commitPropChange('Konturstärke', { strokeWidth: next })}
+                className="w-full bg-[#141416] border border-[#34343c] rounded-sm px-1.5 py-1 font-mono-tabular text-[#ececef] outline-none focus:border-[#3b82f6]"
               />
             </label>
             {selectedObj.kind === 'rect' && (
               <label className="space-y-0.5">
                 <span className="text-[10px] text-[#a1a1aa]">Eckenradius (px)</span>
-                <input
-                  type="number"
+                <DraftNumberInput
                   min={0}
                   max={200}
                   value={selectedObj.cornerRadius}
-                  onChange={(e) =>
-                    commitPropChange('Eckenradius', { cornerRadius: Math.max(0, Number(e.target.value) || 0) })
-                  }
-                  className="w-full bg-[#141416] border border-[#34343c] rounded-sm px-1.5 py-1 font-mono-tabular text-[#ececef]"
+                  onCommit={(next) => commitPropChange('Eckenradius', { cornerRadius: next })}
+                  className="w-full bg-[#141416] border border-[#34343c] rounded-sm px-1.5 py-1 font-mono-tabular text-[#ececef] outline-none focus:border-[#3b82f6]"
                 />
               </label>
             )}
@@ -262,6 +302,14 @@ export const PropertiesPanel: React.FC = () => {
             className="w-full py-1.5 text-[11px] font-medium bg-[#3b82f6] hover:bg-[#2563eb] text-white rounded-sm cursor-pointer"
           >
             Größe mit Vorschau ändern...
+          </button>
+          <button
+            type="button"
+            onClick={() => openImportPixelMaskModal(activeLayer.id)}
+            className="w-full flex items-center justify-center gap-1.5 py-1.5 text-[11px] font-medium bg-[#0e7490]/25 hover:bg-[#0891b2] border border-[#22d3ee]/50 text-[#a5f3fc] hover:text-white rounded-sm cursor-pointer"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            Pixeldatei / Bild importieren...
           </button>
         </section>
       )}

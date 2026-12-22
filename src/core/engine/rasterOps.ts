@@ -333,3 +333,60 @@ export function applyDodgeDab(
   ctx.fill();
   ctx.restore();
 }
+
+export function stampCalligraphyDab(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  nibWidth: number,
+  angleDeg: number,
+  thicknessPct: number,
+  color: RGBAColor,
+  alpha: number,
+  selection: SelectionState | null
+): void {
+  const rx = Math.max(1, nibWidth * 0.5);
+  const ry = Math.max(0.6, rx * Math.max(0.05, Math.min(1, thicknessPct / 100)));
+  const rad = (angleDeg * Math.PI) / 180;
+
+  ctx.save();
+  if (selection) {
+    applySelectionClip(ctx, selection);
+  }
+  ctx.translate(x, y);
+  ctx.rotate(rad);
+  ctx.fillStyle = `rgba(${Math.round(color.r)}, ${Math.round(color.g)}, ${Math.round(color.b)}, ${alpha})`;
+  ctx.beginPath();
+  ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+export function drawCalligraphySegment(
+  ctx: CanvasRenderingContext2D,
+  from: { x: number; y: number; pressure: number },
+  to: { x: number; y: number; pressure: number },
+  nibWidth: number,
+  angleDeg: number,
+  thicknessPct: number,
+  color: RGBAColor,
+  opacityPct: number,
+  pressureSize: boolean,
+  selection: SelectionState | null
+): void {
+  const dist = Math.hypot(to.x - from.x, to.y - from.y);
+  const minStep = Math.max(0.5, nibWidth * 0.045);
+  const steps = Math.max(1, Math.ceil(dist / Math.min(2, minStep)));
+  const baseAlpha = Math.max(0.02, Math.min(1, (opacityPct / 100) * color.a));
+  // Lower per-dab alpha slightly when steps overlap heavily only if translucent
+  const stepAlpha = baseAlpha >= 0.98 ? 1 : Math.min(1, baseAlpha * 0.35 + 0.05);
+
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const x = from.x + (to.x - from.x) * t;
+    const y = from.y + (to.y - from.y) * t;
+    const p = from.pressure + (to.pressure - from.pressure) * t;
+    const w = pressureSize ? Math.max(1.5, nibWidth * (0.35 + 0.65 * p)) : nibWidth;
+    stampCalligraphyDab(ctx, x, y, w, angleDeg, thicknessPct, color, stepAlpha, selection);
+  }
+}

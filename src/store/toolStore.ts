@@ -2,8 +2,10 @@ import { create } from 'zustand';
 import { immer } from 'zustand/middleware/immer';
 import type {
   BrushSettings,
+  CalligraphySettings,
   GradientKind,
   RGBAColor,
+  TextureStampSettings,
   ToolId,
   VectorShapeKind,
 } from '../types';
@@ -29,6 +31,8 @@ interface ToolState {
   pixelMaskBrushSize: number;
   pixelMaskErase: boolean;
   pixelMaskShapeFilled: boolean;
+  calligraphy: CalligraphySettings;
+  textureStamp: TextureStampSettings;
 
   setActiveTool: (tool: ToolId) => void;
   setForegroundColor: (color: RGBAColor) => void;
@@ -38,6 +42,8 @@ interface ToolState {
   resetDefaultColors: () => void;
   toggleQuickMask: () => void;
   updateBrush: (patch: Partial<BrushSettings>) => void;
+  updateCalligraphy: (patch: Partial<CalligraphySettings>) => void;
+  updateTextureStamp: (patch: Partial<TextureStampSettings>) => void;
   setMoveAutoSelect: (v: boolean) => void;
   setMoveShowTransformControls: (v: boolean) => void;
   setTolerance: (v: number) => void;
@@ -85,6 +91,24 @@ export const useToolStore = create<ToolState>()(
     pixelMaskBrushSize: 1,
     pixelMaskErase: false,
     pixelMaskShapeFilled: true,
+    calligraphy: {
+      size: 20,
+      angleDeg: 40,
+      thicknessPct: 18,
+      opacity: 100,
+      smoothing: 55,
+      pressureSize: true,
+    },
+    textureStamp: {
+      preset: 'dots',
+      size: 64,
+      scale: 100,
+      opacity: 100,
+      hardness: 70,
+      mode: 'paint',
+      customDataUrl: null,
+      customName: null,
+    },
 
     setActiveTool: (tool) =>
       set((state) => {
@@ -131,6 +155,16 @@ export const useToolStore = create<ToolState>()(
     updateBrush: (patch) =>
       set((state) => {
         Object.assign(state.brush, patch);
+      }),
+
+    updateCalligraphy: (patch) =>
+      set((state) => {
+        Object.assign(state.calligraphy, patch);
+      }),
+
+    updateTextureStamp: (patch) =>
+      set((state) => {
+        Object.assign(state.textureStamp, patch);
       }),
 
     setMoveAutoSelect: (v) =>

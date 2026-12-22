@@ -1,63 +1,86 @@
 import React, { useEffect, useRef, useState } from 'react';
+import * as Slider from '@radix-ui/react-slider';
 import {
   ArrowLeftRight,
+  ArrowRight,
   Bandage,
   Brush,
+  ChevronsRight,
+  Circle,
   CircleDashed,
   Crop,
+  Diamond,
   Eraser,
   Hand,
+  Heart,
+  Hexagon,
   Lasso,
+  MessageSquare,
+  Minus,
   MousePointer2,
   PaintBucket,
+  PaintRoller,
+  Pentagon,
   PenTool,
   Pipette,
+  Plus,
+  Sparkles,
   Square,
   SquareDashed,
   Stamp,
+  Star,
   SunMedium,
+  Triangle,
   Type,
   Wand2,
   Waves,
+  Waypoints,
 } from 'lucide-react';
-import { TOOL_GROUPS, type ToolGroup } from '../../core/tools/toolRegistry';
+import {
+  TOOL_GROUPS,
+  isToolCompatibleWithLayer,
+  shapeToolToKind,
+  type ToolGroup,
+} from '../../core/tools/toolRegistry';
 import { rgbaToHex } from '../../core/math/color';
 import { useDocumentStore } from '../../store/documentStore';
 import { useToolStore } from '../../store/toolStore';
 import { useUIStore } from '../../store/uiStore';
 import type { ToolId } from '../../types';
 
-function renderToolIcon(toolId: ToolId, className = 'w-4 h-4') {
+function renderToolIcon(toolId: ToolId, className = 'w-4 h-4', strokeWidth = 1.75) {
   switch (toolId) {
     case 'move':
-      return <MousePointer2 className={className} />;
+      return <MousePointer2 className={className} strokeWidth={strokeWidth} />;
     case 'marquee-rect':
-      return <SquareDashed className={className} />;
+      return <SquareDashed className={className} strokeWidth={strokeWidth} />;
     case 'marquee-ellipse':
-      return <CircleDashed className={className} />;
+      return <CircleDashed className={className} strokeWidth={strokeWidth} />;
     case 'lasso':
-      return <Lasso className={className} />;
+      return <Lasso className={className} strokeWidth={strokeWidth} />;
     case 'magic-wand':
-      return <Wand2 className={className} />;
+      return <Wand2 className={className} strokeWidth={strokeWidth} />;
     case 'crop':
-      return <Crop className={className} />;
+      return <Crop className={className} strokeWidth={strokeWidth} />;
     case 'eyedropper':
-      return <Pipette className={className} />;
+      return <Pipette className={className} strokeWidth={strokeWidth} />;
     case 'healing':
-      return <Bandage className={className} />;
+      return <Bandage className={className} strokeWidth={strokeWidth} />;
     case 'clone-stamp':
-      return <Stamp className={className} />;
+      return <Stamp className={className} strokeWidth={strokeWidth} />;
+    case 'texture-stamp':
+      return <PaintRoller className={className} strokeWidth={strokeWidth} />;
     case 'brush':
-      return <Brush className={className} />;
+      return <Brush className={className} strokeWidth={strokeWidth} />;
     case 'smudge':
-      return <Waves className={className} />;
+      return <Waves className={className} strokeWidth={strokeWidth} />;
     case 'eraser':
-      return <Eraser className={className} />;
+      return <Eraser className={className} strokeWidth={strokeWidth} />;
     case 'fill':
-      return <PaintBucket className={className} />;
+      return <PaintBucket className={className} strokeWidth={strokeWidth} />;
     case 'gradient':
       return (
-        <svg viewBox="0 0 16 16" className={className} fill="none" stroke="currentColor" strokeWidth="1.2">
+        <svg viewBox="0 0 16 16" className={className} fill="none" stroke="currentColor" strokeWidth={strokeWidth * 0.72}>
           <defs>
             <linearGradient id="pf-grad-icon" x1="0" y1="0" x2="1" y2="0">
               <stop offset="0%" stopColor="currentColor" stopOpacity="0.95" />
@@ -68,15 +91,43 @@ function renderToolIcon(toolId: ToolId, className = 'w-4 h-4') {
         </svg>
       );
     case 'dodge':
-      return <SunMedium className={className} />;
+      return <SunMedium className={className} strokeWidth={strokeWidth} />;
     case 'pen':
-      return <PenTool className={className} />;
+      return <PenTool className={className} strokeWidth={strokeWidth} />;
     case 'shape-rect':
-      return <Square className={className} />;
+      return <Square className={className} strokeWidth={strokeWidth} />;
+    case 'shape-ellipse':
+      return <Circle className={className} strokeWidth={strokeWidth} />;
+    case 'shape-triangle':
+      return <Triangle className={className} strokeWidth={strokeWidth} />;
+    case 'shape-diamond':
+      return <Diamond className={className} strokeWidth={strokeWidth} />;
+    case 'shape-pentagon':
+      return <Pentagon className={className} strokeWidth={strokeWidth} />;
+    case 'shape-hexagon':
+      return <Hexagon className={className} strokeWidth={strokeWidth} />;
+    case 'shape-polygon':
+      return <Waypoints className={className} strokeWidth={strokeWidth} />;
+    case 'shape-star':
+      return <Star className={className} strokeWidth={strokeWidth} />;
+    case 'shape-star-8':
+      return <Sparkles className={className} strokeWidth={strokeWidth} />;
+    case 'shape-arrow':
+      return <ArrowRight className={className} strokeWidth={strokeWidth} />;
+    case 'shape-heart':
+      return <Heart className={className} strokeWidth={strokeWidth} />;
+    case 'shape-cross':
+      return <Plus className={className} strokeWidth={strokeWidth} />;
+    case 'shape-speech-bubble':
+      return <MessageSquare className={className} strokeWidth={strokeWidth} />;
+    case 'shape-chevron':
+      return <ChevronsRight className={className} strokeWidth={strokeWidth} />;
+    case 'shape-line':
+      return <Minus className={`${className} -rotate-45`} strokeWidth={strokeWidth} />;
     case 'text':
-      return <Type className={className} />;
+      return <Type className={className} strokeWidth={strokeWidth} />;
     case 'hand':
-      return <Hand className={className} />;
+      return <Hand className={className} strokeWidth={strokeWidth} />;
   }
 }
 
@@ -116,8 +167,14 @@ export const Toolbar: React.FC = () => {
     return groupSelection[group.groupId] ?? group.primary;
   };
 
+  const setShapeKind = useToolStore((s) => s.setShapeKind);
+
   const selectTool = (groupId: string, toolId: ToolId) => {
     setGroupSelection((prev) => ({ ...prev, [groupId]: toolId }));
+    const kind = shapeToolToKind(toolId);
+    if (kind) {
+      setShapeKind(kind);
+    }
     setActiveTool(toolId);
     setHoveredGroup(null);
   };
@@ -174,6 +231,7 @@ export const Toolbar: React.FC = () => {
             : getGroupActiveTool(group);
           const shownDef = group.tools.find((t) => t.id === shownToolId) ?? group.tools[0]!;
           const isActive = group.tools.some((t) => t.id === activeTool);
+          const isCompatible = isToolCompatibleWithLayer(shownToolId, activeLayer?.type);
           const hasFlyout = !isPixelMask && group.tools.length > 1;
           const isHovered = !isPixelMask && hoveredGroup?.groupId === group.groupId;
 
@@ -183,14 +241,16 @@ export const Toolbar: React.FC = () => {
               onMouseEnter={(e) => {
                 if (isPixelMask) return;
                 const rect = e.currentTarget.getBoundingClientRect();
-                openHoverGroup(group.groupId, Math.min(window.innerHeight - 160, rect.top));
+                const maxEst = group.tools.length > 6 ? 300 : 190;
+                openHoverGroup(group.groupId, Math.max(40, Math.min(window.innerHeight - maxEst, rect.top)));
               }}
               onMouseLeave={scheduleCloseHover}
               onContextMenu={(e) => {
                 if (isPixelMask) return;
                 e.preventDefault();
                 const rect = e.currentTarget.getBoundingClientRect();
-                openHoverGroup(group.groupId, Math.min(window.innerHeight - 160, rect.top));
+                const maxEst = group.tools.length > 6 ? 300 : 190;
+                openHoverGroup(group.groupId, Math.max(40, Math.min(window.innerHeight - maxEst, rect.top)));
               }}
               className="relative flex items-center justify-center w-full"
             >
@@ -198,18 +258,28 @@ export const Toolbar: React.FC = () => {
                 type="button"
                 onClick={() => selectTool(group.groupId, shownToolId)}
                 aria-label={`${shownDef.label} (${shownDef.shortcut})`}
-                title={`${shownDef.label} (${shownDef.shortcut})`}
-                className={`relative w-8 h-8 rounded-sm flex items-center justify-center transition-colors cursor-pointer ${
+                title={`${shownDef.label} (${shownDef.shortcut})${
+                  !isCompatible && activeLayer ? ' — Auf aktiver Ebene nicht direkt anwendbar' : ''
+                }`}
+                className={`relative w-8 h-8 rounded-sm flex items-center justify-center transition-all cursor-pointer ${
                   isActive
-                    ? 'bg-[#3b82f6] text-white'
-                    : 'text-[#b4b4be] hover:text-white hover:bg-[#2a2a30]'
+                    ? isCompatible
+                      ? 'bg-[#3b82f6] text-white'
+                      : 'bg-[#3b82f6]/45 text-white/75 ring-1 ring-white/20'
+                    : isCompatible
+                    ? 'text-white hover:bg-[#2a2a30]'
+                    : 'text-[#8e8e98] opacity-35 hover:opacity-75 hover:bg-[#2a2a30]'
                 }`}
               >
-                {renderToolIcon(shownToolId, 'w-4 h-4')}
+                {renderToolIcon(shownToolId, 'w-4 h-4', isCompatible ? 2 : 1.5)}
                 {hasFlyout && (
                   <span
                     className={`absolute bottom-0.5 right-0.5 w-0 h-0 border-l-[4px] border-l-transparent border-b-[4px] ${
-                      isActive ? 'border-b-white/90' : 'border-b-[#71717a]'
+                      isActive
+                        ? 'border-b-white/95'
+                        : isCompatible
+                        ? 'border-b-white/75'
+                        : 'border-b-[#71717a]/70'
                     }`}
                   />
                 )}
@@ -220,24 +290,31 @@ export const Toolbar: React.FC = () => {
                 <div
                   onMouseEnter={() => openHoverGroup(group.groupId, hoveredGroup.top)}
                   onMouseLeave={scheduleCloseHover}
-                  className="fixed left-14 z-50 min-w-[205px] bg-[#212126] border border-[#3a3a44] rounded-md p-1 shadow-2xl"
+                  className={`fixed left-14 z-50 bg-[#212126] border border-[#3a3a44] rounded-md p-1 shadow-2xl ${
+                    group.tools.length > 6
+                      ? 'grid grid-cols-2 gap-0.5 min-w-[330px]'
+                      : 'flex flex-col min-w-[215px]'
+                  }`}
                   style={{ top: `${hoveredGroup.top}px` }}
                 >
                   {group.tools.map((sub) => {
                     const subActive = activeTool === sub.id;
+                    const subCompatible = isToolCompatibleWithLayer(sub.id, activeLayer?.type);
                     return (
                       <button
                         key={sub.id}
                         type="button"
                         onClick={() => selectTool(group.groupId, sub.id)}
-                        className={`w-full flex items-center justify-between gap-3 px-2.5 py-1.5 text-[12px] rounded-sm cursor-pointer transition-colors ${
+                        className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-[12px] rounded-sm cursor-pointer transition-all ${
                           subActive
                             ? 'bg-[#3b82f6] text-white'
-                            : 'text-[#e4e4e7] hover:bg-[#32323a]'
+                            : subCompatible
+                            ? 'text-white hover:bg-[#32323a]'
+                            : 'text-[#8e8e98] opacity-45 hover:opacity-85 hover:bg-[#32323a]'
                         }`}
                       >
                         <span className="flex items-center gap-2 whitespace-nowrap">
-                          {renderToolIcon(sub.id, 'w-3.5 h-3.5')}
+                          {renderToolIcon(sub.id, 'w-3.5 h-3.5', subCompatible ? 2 : 1.5)}
                           {sub.label}
                         </span>
                         <span className="font-mono-tabular text-[11px] opacity-70">
@@ -260,6 +337,7 @@ export const Toolbar: React.FC = () => {
             type="button"
             onClick={() => setActiveRightTab('color')}
             title={`Hintergrundfarbe: ${bgHex}`}
+            aria-label={`Hintergrundfarbe ${bgHex}`}
             style={{ backgroundColor: bgHex }}
             className="absolute bottom-0 right-0 w-5 h-5 rounded-[2px] border border-[#52525e] cursor-pointer"
           />
@@ -267,6 +345,7 @@ export const Toolbar: React.FC = () => {
             type="button"
             onClick={() => setActiveRightTab('color')}
             title={`Vordergrundfarbe: ${fgHex}`}
+            aria-label={`Vordergrundfarbe ${fgHex}`}
             style={{ backgroundColor: fgHex }}
             className="absolute top-0 left-0 w-5 h-5 rounded-[2px] border border-[#e4e4e7] shadow-sm cursor-pointer"
           />
@@ -274,6 +353,7 @@ export const Toolbar: React.FC = () => {
             type="button"
             onClick={swapColors}
             title="Farben tauschen (X)"
+            aria-label="Farben tauschen"
             className="absolute -top-0.5 -right-0.5 w-3.5 h-3.5 flex items-center justify-center text-[#a1a1aa] hover:text-white cursor-pointer"
           >
             <ArrowLeftRight className="w-2.5 h-2.5" />
@@ -282,6 +362,7 @@ export const Toolbar: React.FC = () => {
             type="button"
             onClick={resetDefaultColors}
             title="Standardfarben S/W (D)"
+            aria-label="Standardfarben Schwarz und Weiß"
             className="absolute -bottom-0.5 -left-0.5 w-3 h-3 flex items-center justify-center cursor-pointer"
           >
             <span className="w-2 h-2 bg-black border border-white/70 block" />
@@ -290,19 +371,27 @@ export const Toolbar: React.FC = () => {
 
         <button
           type="button"
+          disabled={isPixelMask}
           onClick={toggleQuickMask}
-          title="Quick-Mask-Modus (Q)"
-          className={`w-8 h-5 rounded-sm border text-[10px] font-mono-tabular flex items-center justify-center transition-colors cursor-pointer ${
-            quickMaskMode
-              ? 'bg-[#ef4444]/25 border-[#ef4444] text-[#fca5a5]'
-              : 'bg-[#27272c] border-[#34343c] text-[#a1a1aa] hover:text-white'
+          title={
+            isPixelMask
+              ? 'Quick-Mask-Modus ist auf Pixelmasken deaktiviert'
+              : 'Quick-Mask-Modus (Q)'
+          }
+          aria-label="Quick-Mask-Modus umschalten"
+          className={`w-8 h-5 rounded-sm border text-[10px] font-mono-tabular flex items-center justify-center transition-colors ${
+            isPixelMask
+              ? 'bg-[#27272c]/50 border-[#34343c] text-[#71717a] opacity-40 cursor-not-allowed'
+              : quickMaskMode
+              ? 'bg-[#ef4444]/25 border-[#ef4444] text-[#fca5a5] cursor-pointer'
+              : 'bg-[#27272c] border-[#34343c] text-[#a1a1aa] hover:text-white cursor-pointer'
           }`}
         >
           Q
         </button>
 
-        {/* Dedicated Zoom Slider + Manual % Input */}
-        <div className="w-full pt-2 border-t border-[#34343c] flex flex-col items-center gap-1">
+        {/* Dedicated Vertical Zoom Slider + Manual % Input */}
+        <div className="w-full pt-2 border-t border-[#34343c] flex flex-col items-center gap-1.5">
           <div className="flex items-center w-full px-0.5">
             <input
               type="number"
@@ -321,16 +410,28 @@ export const Toolbar: React.FC = () => {
               className="w-full bg-[#141416] border border-[#34343c] rounded-sm px-1 py-0.5 text-[10px] font-mono-tabular text-center text-[#ececef] outline-none focus:border-[#3b82f6]"
             />
           </div>
-          <input
-            type="range"
-            aria-label="Zoom Schieberegler"
-            min={10}
-            max={500}
-            step={1}
-            value={Math.max(10, Math.min(500, currentPct))}
-            onChange={(e) => setViewport({ zoom: Number(e.target.value) / 100 })}
-            className="w-11 h-2 accent-[#3b82f6] cursor-pointer"
-          />
+          <div className="flex flex-col items-center gap-0.5 py-0.5">
+            <span className="text-[9px] leading-none text-[#71717a] select-none">+</span>
+            <Slider.Root
+              orientation="vertical"
+              aria-label="Zoom Schieberegler"
+              min={10}
+              max={500}
+              step={1}
+              value={[Math.max(10, Math.min(500, currentPct))]}
+              onValueChange={(vals) => {
+                const v = vals[0];
+                if (v !== undefined) setViewport({ zoom: v / 100 });
+              }}
+              className="relative flex flex-col items-center select-none touch-none w-5 h-24 cursor-pointer"
+            >
+              <Slider.Track className="bg-[#34343c] relative grow rounded-full w-[4px]">
+                <Slider.Range className="absolute bg-[#3b82f6] rounded-full w-full" />
+              </Slider.Track>
+              <Slider.Thumb className="block w-3 h-3 bg-[#e4e4e7] border border-[#141416] rounded-full hover:bg-white focus:outline-none focus:ring-2 focus:ring-[#3b82f6]" />
+            </Slider.Root>
+            <span className="text-[9px] leading-none text-[#71717a] select-none">−</span>
+          </div>
           <button
             type="button"
             onClick={() => activeDoc && fitToScreen(activeDoc.width, activeDoc.height)}

@@ -473,7 +473,11 @@ export class CropDocumentCommand implements HistoryCommand {
           }
           renderVectorLayerToSurface(layer, cw, ch);
         }
-        layer.thumbnailDataUrl = sharedTextureManager.generateLayerThumbnail(layer.id);
+        layer.thumbnailDataUrl = sharedTextureManager.generateLayerThumbnail(
+          layer.id,
+          44,
+          layer.type === 'pixel-mask'
+        );
       }
       doc.dirty = true;
       doc.updatedAt = Date.now();
@@ -501,7 +505,11 @@ export class CropDocumentCommand implements HistoryCommand {
         if (layer.type === 'vector' || layer.type === 'text' || layer.type === 'shape') {
           renderVectorLayerToSurface(layer, this.beforeWidth, this.beforeHeight);
         }
-        layer.thumbnailDataUrl = sharedTextureManager.generateLayerThumbnail(layer.id);
+        layer.thumbnailDataUrl = sharedTextureManager.generateLayerThumbnail(
+          layer.id,
+          44,
+          layer.type === 'pixel-mask'
+        );
       }
       doc.dirty = true;
       doc.updatedAt = Date.now();
@@ -620,5 +628,95 @@ export class ResizePixelMaskCommand implements HistoryCommand {
     return (this.beforePacked?.byteLength ?? 0) + (this.afterPacked?.byteLength ?? 0) + 512;
   }
 }
+
+/**
+ * Undoable command for importing a pixel file or pixel-art image into an existing Pixelmaske layer.
+ */
+export class ReplacePixelMaskCommand implements HistoryCommand {
+  readonly id = uid();
+  readonly label: string;
+  readonly toolId = 'pixel-mask';
+  readonly timestamp = Date.now();
+  private layerId: string;
+  private mutateDoc: DocMutator;
+  private beforeWidth: number;
+  private beforeHeight: number;
+  private afterWidth: number;
+  private afterHeight: number;
+  private beforePacked: Uint8Array | null;
+  private afterPacked: Uint8Array | null;
+
+  constructor(
+    mutateDoc: DocMutator,
+    layerId: string,
+    newImageData: ImageData,
+    label?: string
+  ) {
+    this.mutateDoc = mutateDoc;
+    this.layerId = layerId;
+    this.afterWidth = Math.max(1, newImageData.width);
+    this.afterHeight = Math.max(1, newImageData.height);
+    this.label = label ?? `Pixelmaske importieren (${this.afterWidth}×${this.afterHeight})`;
+
+    const surf = sharedTextureManager.getSurface(layerId);
+    if (surf) {
+      this.beforeWidth = surf.width;
+      this.beforeHeight = surf.height;
+      const beforeImg = surf.ctx.getImageData(0, 0, surf.width, surf.height);
+      this.beforePacked = compressRgbaRle(beforeImg.data);
+    } else {
+      this.beforeWidth = this.afterWidth;
+      this.beforeHeight = this.afterHeight;
+      this.beforePacked = null;
+    }
+
+    this.afterPacked = compressRgbaRle(newImageData.data);
+  }
+
+  execute(): void {
+    this.apply(this.afterWidth, this.afterHeight, this.afterPacked);
+  }
+
+  undo(): void {
+    this.apply(this.beforeWidth, this.beforeHeight, this.beforePacked);
+  }
+
+  private apply(w: number, h: number, packed: Uint8Array | null): void {
+    if (packed) {
+      const raw = decompressRgbaRle(packed, w * h * 4);
+      const img = new ImageData(new Uint8ClampedArray(raw), w, h);
+      sharedTextureManager.restoreSurfaceData(this.layerId, img);
+    } else {
+      const surf = sharedTextureManager.ensureSurface(this.layerId, w, h);
+      surf.ctx.clearRect(0, 0, w, h);
+      sharedTextureManager.markDirty(this.layerId);
+    }
+    const thumb = sharedTextureManager.generateLayerThumbnail(this.layerId, 44, true);
+    this.mutateDoc((doc) => {
+      const layer = doc.layers.find((l) => l.id === this.layerId);
+      if (layer) {
+        layer.pixelMask = {
+          gridWidth: w,
+          gridHeight: h,
+          showGrid: layer.pixelMask?.showGrid ?? true,
+        };
+        layer.pixelRevision += 1;
+        layer.thumbnailDataUrl = thumb;
+      }
+      doc.dirty = true;
+      doc.updatedAt = Date.now();
+    });
+  }
+
+  dispose(): void {
+    this.beforePacked = null;
+    this.afterPacked = null;
+  }
+
+  byteSize(): number {
+    return (this.beforePacked?.byteLength ?? 0) + (this.afterPacked?.byteLength ?? 0) + 512;
+  }
+}
+
 
 

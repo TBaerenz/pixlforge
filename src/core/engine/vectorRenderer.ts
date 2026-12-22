@@ -1,4 +1,4 @@
-import type { Layer, VectorObject } from '../../types';
+import type { Layer, VectorObject, VectorPoint, VectorShapeKind } from '../../types';
 import { sharedTextureManager } from './TextureManager';
 
 export interface Bounds {
@@ -6,6 +6,260 @@ export interface Bounds {
   y: number;
   width: number;
   height: number;
+}
+
+export function buildPolygonPoints(
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  sides = 6
+): VectorPoint[] {
+  const cx = x + w * 0.5;
+  const cy = y + h * 0.5;
+  const rx = w * 0.5;
+  const ry = h * 0.5;
+  return Array.from({ length: sides }, (_, i) => {
+    const a = (i / sides) * Math.PI * 2 - Math.PI / 2;
+    return { x: cx + Math.cos(a) * rx, y: cy + Math.sin(a) * ry };
+  });
+}
+
+export function buildStarPoints(
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  points = 5,
+  innerRatio = 0.44
+): VectorPoint[] {
+  const cx = x + w * 0.5;
+  const cy = y + h * 0.5;
+  const rx = w * 0.5;
+  const ry = h * 0.5;
+  const total = points * 2;
+  return Array.from({ length: total }, (_, i) => {
+    const a = (i / total) * Math.PI * 2 - Math.PI / 2;
+    const scale = i % 2 === 0 ? 1 : innerRatio;
+    return { x: cx + Math.cos(a) * rx * scale, y: cy + Math.sin(a) * ry * scale };
+  });
+}
+
+export function buildShapePoints(
+  kind: VectorShapeKind,
+  x: number,
+  y: number,
+  w: number,
+  h: number
+): VectorPoint[] {
+  switch (kind) {
+    case 'triangle':
+      return [
+        { x: x + w * 0.5, y },
+        { x: x + w, y: y + h },
+        { x, y: y + h },
+      ];
+    case 'diamond':
+      return [
+        { x: x + w * 0.5, y },
+        { x: x + w, y: y + h * 0.5 },
+        { x: x + w * 0.5, y: y + h },
+        { x, y: y + h * 0.5 },
+      ];
+    case 'pentagon':
+      return buildPolygonPoints(x, y, w, h, 5);
+    case 'hexagon':
+    case 'polygon':
+      return buildPolygonPoints(x, y, w, h, 6);
+    case 'star':
+      return buildStarPoints(x, y, w, h, 5, 0.44);
+    case 'star-8':
+      return buildStarPoints(x, y, w, h, 8, 0.52);
+    case 'arrow':
+      return [
+        { x, y: y + h * 0.3 },
+        { x: x + w * 0.58, y: y + h * 0.3 },
+        { x: x + w * 0.58, y },
+        { x: x + w, y: y + h * 0.5 },
+        { x: x + w * 0.58, y: y + h },
+        { x: x + w * 0.58, y: y + h * 0.7 },
+        { x, y: y + h * 0.7 },
+      ];
+    case 'chevron':
+      return [
+        { x, y },
+        { x: x + w * 0.62, y },
+        { x: x + w, y: y + h * 0.5 },
+        { x: x + w * 0.62, y: y + h },
+        { x, y: y + h },
+        { x: x + w * 0.38, y: y + h * 0.5 },
+      ];
+    case 'cross':
+      return [
+        { x: x + w * 0.34, y },
+        { x: x + w * 0.66, y },
+        { x: x + w * 0.66, y: y + h * 0.34 },
+        { x: x + w, y: y + h * 0.34 },
+        { x: x + w, y: y + h * 0.66 },
+        { x: x + w * 0.66, y: y + h * 0.66 },
+        { x: x + w * 0.66, y: y + h },
+        { x: x + w * 0.34, y: y + h },
+        { x: x + w * 0.34, y: y + h * 0.66 },
+        { x, y: y + h * 0.66 },
+        { x, y: y + h * 0.34 },
+        { x: x + w * 0.34, y: y + h * 0.34 },
+      ];
+    case 'speech-bubble': {
+      const r = Math.min(w, h) * 0.14;
+      const bodyH = h * 0.78;
+      return [
+        { x: x + r, y },
+        { x: x + w - r, y },
+        { x: x + w, y: y + r },
+        { x: x + w, y: y + bodyH - r },
+        { x: x + w - r, y: y + bodyH },
+        { x: x + w * 0.42, y: y + bodyH },
+        { x: x + w * 0.22, y: y + h },
+        { x: x + w * 0.26, y: y + bodyH },
+        { x: x + r, y: y + bodyH },
+        { x, y: y + bodyH - r },
+        { x, y: y + r },
+      ];
+    }
+    case 'heart': {
+      // Parametric heart curve normalized cleanly into [x..x+w, y..y+h]
+      const steps = 32;
+      const raw: Array<{ px: number; py: number }> = [];
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      for (let i = 0; i < steps; i++) {
+        const t = (i / steps) * Math.PI * 2;
+        const px = 16 * Math.pow(Math.sin(t), 3);
+        const py = -(13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t));
+        raw.push({ px, py });
+        if (px < minX) minX = px;
+        if (px > maxX) maxX = px;
+        if (py < minY) minY = py;
+        if (py > maxY) maxY = py;
+      }
+      const spanX = Math.max(0.001, maxX - minX);
+      const spanY = Math.max(0.001, maxY - minY);
+      return raw.map((pt) => ({
+        x: x + ((pt.px - minX) / spanX) * w,
+        y: y + ((pt.py - minY) / spanY) * h,
+      }));
+    }
+    default:
+      return [
+        { x, y },
+        { x: x + w, y },
+        { x: x + w, y: y + h },
+        { x, y: y + h },
+      ];
+  }
+}
+
+export const SHAPE_LABELS: Record<VectorShapeKind, string> = {
+  rect: 'Rechteck',
+  ellipse: 'Ellipse',
+  triangle: 'Dreieck',
+  diamond: 'Raute',
+  pentagon: 'Fünfeck',
+  hexagon: 'Sechseck',
+  polygon: 'Polygon',
+  star: 'Stern',
+  'star-8': '8-Zack-Stern',
+  arrow: 'Pfeil',
+  heart: 'Herz',
+  cross: 'Kreuz',
+  'speech-bubble': 'Sprechblase',
+  chevron: 'Winkel',
+  line: 'Linie',
+};
+
+export function buildVectorShapeObject(params: {
+  id: string;
+  shapeKind: VectorShapeKind;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  lineStart?: { x: number; y: number };
+  lineEnd?: { x: number; y: number };
+  fillHex: string;
+  strokeHex: string | null;
+  strokeWidth: number;
+  cornerRadius: number;
+}): VectorObject {
+  const { shapeKind, fillHex, strokeHex, strokeWidth, cornerRadius } = params;
+
+  if (shapeKind === 'line') {
+    const p0 = params.lineStart ?? { x: params.x, y: params.y + params.height };
+    const p1 = params.lineEnd ?? { x: params.x + params.width, y: params.y };
+    const minX = Math.min(p0.x, p1.x);
+    const minY = Math.min(p0.y, p1.y);
+    return {
+      id: params.id,
+      name: 'Linie',
+      kind: 'path',
+      x: Math.round(minX),
+      y: Math.round(minY),
+      width: Math.max(4, Math.round(Math.abs(p1.x - p0.x))),
+      height: Math.max(4, Math.round(Math.abs(p1.y - p0.y))),
+      rotationDeg: 0,
+      fill: null,
+      stroke: fillHex,
+      strokeWidth: Math.max(2, strokeWidth),
+      opacity: 1,
+      cornerRadius: 0,
+      points: [
+        { x: Math.round(p0.x), y: Math.round(p0.y) },
+        { x: Math.round(p1.x), y: Math.round(p1.y) },
+      ],
+      closed: false,
+    };
+  }
+
+  const rx = Math.round(params.x);
+  const ry = Math.round(params.y);
+  const rw = Math.max(4, Math.round(params.width));
+  const rh = Math.max(4, Math.round(params.height));
+
+  if (shapeKind === 'rect' || shapeKind === 'ellipse') {
+    return {
+      id: params.id,
+      name: SHAPE_LABELS[shapeKind],
+      kind: shapeKind,
+      x: rx,
+      y: ry,
+      width: rw,
+      height: rh,
+      rotationDeg: 0,
+      fill: fillHex,
+      stroke: strokeWidth > 0 ? strokeHex : null,
+      strokeWidth,
+      opacity: 1,
+      cornerRadius: shapeKind === 'rect' ? cornerRadius : 0,
+      closed: true,
+    };
+  }
+
+  return {
+    id: params.id,
+    name: SHAPE_LABELS[shapeKind],
+    kind: 'polygon',
+    x: rx,
+    y: ry,
+    width: rw,
+    height: rh,
+    rotationDeg: 0,
+    fill: fillHex,
+    stroke: strokeWidth > 0 ? strokeHex : null,
+    strokeWidth,
+    opacity: 1,
+    cornerRadius: 0,
+    points: buildShapePoints(shapeKind, rx, ry, rw, rh),
+    closed: true,
+  };
 }
 
 export function getVectorObjectBounds(obj: VectorObject): Bounds {

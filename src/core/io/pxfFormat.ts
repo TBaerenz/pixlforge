@@ -1,6 +1,7 @@
 import type { Layer, PixlDocument } from '../../types';
 import { sharedTextureManager } from '../engine/TextureManager';
 import { renderVectorLayerToSurface } from '../engine/vectorRenderer';
+import { seedStarterPixelMask } from '../engine/pixelMaskOps';
 
 export interface PxfLayerPayload {
   layer: Layer;
@@ -22,7 +23,7 @@ export function buildPxfArchive(doc: PixlDocument, preserveDirty = false): PxfAr
       thumbnailDataUrl: undefined,
     };
 
-    if (layer.type === 'raster') {
+    if (layer.type === 'raster' || layer.type === 'pixel-mask') {
       const surface = sharedTextureManager.getSurface(layer.id);
       return {
         layer: cleanLayer,
@@ -91,6 +92,15 @@ export async function restoreDocumentFromPxfArchive(
         } finally {
           bmp.close();
         }
+      } else if (
+        isMask &&
+        parsed.document.name === 'PixlForge_Studio.pxf' &&
+        layer.name === 'Pixelmaske 32×32' &&
+        lw === 32 &&
+        lh === 32
+      ) {
+        // Recover starter pixel-art example for older autosaves created before pixel-mask PNG export was saved
+        seedStarterPixelMask(surface.ctx);
       }
       sharedTextureManager.markDirty(layer.id);
       layer.thumbnailDataUrl = sharedTextureManager.generateLayerThumbnail(layer.id, 44, isMask);

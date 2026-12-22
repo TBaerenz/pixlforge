@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import * as Slider from '@radix-ui/react-slider';
 import {
   ArrowDown,
@@ -11,8 +11,10 @@ import {
   Lock,
   Paintbrush,
   PenTool,
+  Plus,
   Search,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import { BLEND_MODE_OPTIONS, type BlendMode } from '../../types';
 import { useDocumentStore } from '../../store/documentStore';
@@ -22,6 +24,8 @@ export const LayersPanel: React.FC = () => {
   const [filterText, setFilterText] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftName, setDraftName] = useState('');
+  const [opacityDraft, setOpacityDraft] = useState('100');
+  const [fillDraft, setFillDraft] = useState('100');
 
   const activeDoc = useDocumentStore((s) =>
     s.documents.find((d) => d.id === s.activeDocumentId)
@@ -41,10 +45,23 @@ export const LayersPanel: React.FC = () => {
   const renameLayer = useDocumentStore((s) => s.renameLayer);
   const moveLayerOrder = useDocumentStore((s) => s.moveLayerOrder);
   const setActiveModal = useUIStore((s) => s.setActiveModal);
+  const openImportPixelMaskModal = useUIStore((s) => s.openImportPixelMaskModal);
+
+  const activeLayer = activeDoc?.layers.find((l) => l.id === activeDoc.activeLayerId) ?? null;
+  const activeLayerIdx = activeDoc && activeLayer
+    ? activeDoc.layers.findIndex((l) => l.id === activeLayer.id)
+    : -1;
+
+  useEffect(() => {
+    setOpacityDraft(String(Math.round((activeLayer?.opacity ?? 1) * 100)));
+  }, [activeLayer?.id, activeLayer?.opacity]);
+
+  useEffect(() => {
+    setFillDraft(String(Math.round((activeLayer?.fillOpacity ?? 1) * 100)));
+  }, [activeLayer?.id, activeLayer?.fillOpacity]);
 
   if (!activeDoc) return null;
 
-  const activeLayer = activeDoc.layers.find((l) => l.id === activeDoc.activeLayerId) ?? null;
   const displayLayers = [...activeDoc.layers]
     .reverse()
     .filter((l) => !filterText.trim() || l.name.toLowerCase().includes(filterText.trim().toLowerCase()));
@@ -101,13 +118,26 @@ export const LayersPanel: React.FC = () => {
                   disabled={!activeLayer}
                   min={0}
                   max={100}
-                  value={Math.round((activeLayer?.opacity ?? 1) * 100)}
+                  value={opacityDraft}
                   onChange={(e) => {
-                    if (!activeLayer) return;
+                    setOpacityDraft(e.target.value);
+                    if (!activeLayer || e.target.value === '') return;
                     const parsed = parseFloat(e.target.value);
                     if (!Number.isNaN(parsed)) {
                       setLayerOpacity(activeLayer.id, Math.max(0, Math.min(100, parsed)) / 100);
                     }
+                  }}
+                  onBlur={() => {
+                    if (!activeLayer) return;
+                    const parsed = parseFloat(opacityDraft);
+                    const next = Number.isNaN(parsed)
+                      ? Math.round(activeLayer.opacity * 100)
+                      : Math.max(0, Math.min(100, Math.round(parsed)));
+                    setLayerOpacity(activeLayer.id, next / 100);
+                    setOpacityDraft(String(next));
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') e.currentTarget.blur();
                   }}
                   className="w-8 bg-transparent font-mono-tabular text-[#e4e4e7] text-right outline-none"
                 />
@@ -143,13 +173,26 @@ export const LayersPanel: React.FC = () => {
                   disabled={!activeLayer}
                   min={0}
                   max={100}
-                  value={Math.round((activeLayer?.fillOpacity ?? 1) * 100)}
+                  value={fillDraft}
                   onChange={(e) => {
-                    if (!activeLayer) return;
+                    setFillDraft(e.target.value);
+                    if (!activeLayer || e.target.value === '') return;
                     const parsed = parseFloat(e.target.value);
                     if (!Number.isNaN(parsed)) {
                       setLayerFillOpacity(activeLayer.id, Math.max(0, Math.min(100, parsed)) / 100);
                     }
+                  }}
+                  onBlur={() => {
+                    if (!activeLayer) return;
+                    const parsed = parseFloat(fillDraft);
+                    const next = Number.isNaN(parsed)
+                      ? Math.round(activeLayer.fillOpacity * 100)
+                      : Math.max(0, Math.min(100, Math.round(parsed)));
+                    setLayerFillOpacity(activeLayer.id, next / 100);
+                    setFillDraft(String(next));
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') e.currentTarget.blur();
                   }}
                   className="w-8 bg-transparent font-mono-tabular text-[#e4e4e7] text-right outline-none"
                 />
@@ -227,7 +270,9 @@ export const LayersPanel: React.FC = () => {
                     <img
                       src={layer.thumbnailDataUrl}
                       alt={layer.name}
-                      className="w-full h-full object-contain"
+                      className={`w-full h-full object-contain ${
+                        layer.type === 'pixel-mask' ? 'pf-pixelated' : ''
+                      }`}
                     />
                   ) : (
                     <span className="text-[9px] font-mono-tabular text-[#71717a]">
@@ -323,19 +368,21 @@ export const LayersPanel: React.FC = () => {
         <div className="flex items-center gap-1">
           <button
             type="button"
-            disabled={!activeLayer}
+            disabled={!activeLayer || activeLayerIdx >= activeDoc.layers.length - 1}
             onClick={() => activeLayer && moveLayerOrder(activeLayer.id, 'up')}
             title="Ebene nach oben"
-            className="p-1 text-[#a1a1aa] hover:text-white hover:bg-[#2a2a30] rounded-sm disabled:opacity-35 cursor-pointer"
+            aria-label="Ebene nach oben"
+            className="p-1 text-[#a1a1aa] hover:text-white hover:bg-[#2a2a30] rounded-sm disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
           >
             <ArrowUp className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
-            disabled={!activeLayer}
+            disabled={!activeLayer || activeLayerIdx <= 0}
             onClick={() => activeLayer && moveLayerOrder(activeLayer.id, 'down')}
             title="Ebene nach unten"
-            className="p-1 text-[#a1a1aa] hover:text-white hover:bg-[#2a2a30] rounded-sm disabled:opacity-35 cursor-pointer"
+            aria-label="Ebene nach unten"
+            className="p-1 text-[#a1a1aa] hover:text-white hover:bg-[#2a2a30] rounded-sm disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
           >
             <ArrowDown className="w-3.5 h-3.5" />
           </button>
@@ -346,15 +393,18 @@ export const LayersPanel: React.FC = () => {
             type="button"
             onClick={() => addGroupLayer()}
             title="Neue Gruppe"
+            aria-label="Neue Gruppe"
             className="p-1 text-[#a1a1aa] hover:text-white hover:bg-[#2a2a30] rounded-sm cursor-pointer"
           >
             <FolderPlus className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
+            disabled={!activeLayer}
             onClick={() => duplicateActiveLayer()}
             title="Aktive Ebene duplizieren"
-            className="p-1 text-[#a1a1aa] hover:text-white hover:bg-[#2a2a30] rounded-sm cursor-pointer"
+            aria-label="Aktive Ebene duplizieren"
+            className="p-1 text-[#a1a1aa] hover:text-white hover:bg-[#2a2a30] rounded-sm disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
           >
             <Copy className="w-3.5 h-3.5" />
           </button>
@@ -365,6 +415,16 @@ export const LayersPanel: React.FC = () => {
             className="p-1 text-[#22d3ee] hover:text-white hover:bg-[#2a2a30] rounded-sm cursor-pointer"
           >
             <Grid3X3 className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              openImportPixelMaskModal(activeLayer?.type === 'pixel-mask' ? activeLayer.id : null)
+            }
+            title="Pixeldatei / Bild in Pixelmaske importieren"
+            className="p-1 text-[#22d3ee] hover:text-white hover:bg-[#2a2a30] rounded-sm cursor-pointer"
+          >
+            <Upload className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
@@ -388,10 +448,20 @@ export const LayersPanel: React.FC = () => {
           </button>
           <button
             type="button"
-            disabled={activeDoc.layers.length <= 1}
+            onClick={() => setActiveModal('add-layer')}
+            title="Neue Ebene einfügen..."
+            aria-label="Neue Ebene einfügen"
+            className="p-1 bg-[#3b82f6] hover:bg-[#2563eb] text-white rounded-sm cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            disabled={!activeLayer || activeDoc.layers.length <= 1}
             onClick={() => deleteActiveLayer()}
             title="Ebene löschen"
-            className="p-1 text-[#a1a1aa] hover:text-[#f87171] hover:bg-[#2a2a30] rounded-sm disabled:opacity-35 cursor-pointer"
+            aria-label="Ebene löschen"
+            className="p-1 text-[#a1a1aa] hover:text-[#f87171] hover:bg-[#2a2a30] rounded-sm disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
           >
             <Trash2 className="w-3.5 h-3.5" />
           </button>

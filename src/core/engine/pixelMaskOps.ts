@@ -1,4 +1,5 @@
 import type { PixelMaskResizeAnchor, PixelMaskResizeMode, VectorShapeKind } from '../../types';
+import { buildShapePoints } from './vectorRenderer';
 
 export const PIXEL_MASK_PALETTE_25: ReadonlyArray<string> = [
   // Row 1: Neutrals
@@ -239,15 +240,13 @@ export function rasterizePixelShape(
     return;
   }
 
-  // Polygon (regular hexagon fitted to bounding box)
-  const cx = minX + (w - 1) * 0.5;
-  const cy = minY + (h - 1) * 0.5;
-  const radX = w * 0.5;
-  const radY = h * 0.5;
-  const pts = Array.from({ length: 6 }, (_, i) => {
-    const a = (i / 6) * Math.PI * 2 - Math.PI / 2;
-    return { x: cx + Math.cos(a) * radX, y: cy + Math.sin(a) * radY };
-  });
+  if (kind === 'line') {
+    drawPixelLine(ctx, Math.floor(x0), Math.floor(y0), Math.floor(x1), Math.floor(y1), sw, colorHex, erase);
+    return;
+  }
+
+  // All polygon-based shapes (triangle, diamond, pentagon, hexagon, polygon, star, star-8, arrow, heart, cross, speech-bubble, chevron)
+  const pts = buildShapePoints(kind, minX, minY, w - 1, h - 1);
 
   if (filled) {
     for (let y = minY; y <= maxY; y++) {
@@ -263,3 +262,55 @@ export function rasterizePixelShape(
     }
   }
 }
+
+/**
+ * Draws the starter 32×32 pixel-art example (crystal badge + sparkles).
+ */
+export function seedStarterPixelMask(ctx: CanvasRenderingContext2D): void {
+  ctx.imageSmoothingEnabled = false;
+  const putPx = (x: number, y: number, color: string) => {
+    ctx.fillStyle = color;
+    ctx.fillRect(x, y, 1, 1);
+  };
+  const gemRows: ReadonlyArray<string> = [
+    '....OOOO....',
+    '...OCCCCO...',
+    '..OCWWBCCO..',
+    '.OCWBBBBCCO.',
+    'OCCCBBBBCCDO',
+    'OBBBBBBBDDDO',
+    '.OBBBBBDDDO.',
+    '..OBBBDDDO..',
+    '...OBDDDO...',
+    '....ODDO....',
+    '.....OO.....',
+  ];
+  const gemColor: Record<string, string> = {
+    O: '#0F172A',
+    C: '#38BDF8',
+    W: '#FFFFFF',
+    B: '#3B82F6',
+    D: '#1D4ED8',
+  };
+  const gx0 = 2;
+  const gy0 = 18;
+  gemRows.forEach((row, ry) => {
+    for (let rx = 0; rx < row.length; rx++) {
+      const ch = row[rx];
+      const col = ch ? gemColor[ch] : undefined;
+      if (col) putPx(gx0 + rx, gy0 + ry, col);
+    }
+  });
+  // Pixel-art star sparkle accents
+  putPx(25, 5, '#FACC15');
+  putPx(24, 6, '#FACC15');
+  putPx(25, 6, '#FFFFFF');
+  putPx(26, 6, '#FACC15');
+  putPx(25, 7, '#FACC15');
+  putPx(28, 10, '#EC4899');
+  putPx(27, 11, '#EC4899');
+  putPx(28, 11, '#FFFFFF');
+  putPx(29, 11, '#EC4899');
+  putPx(28, 12, '#EC4899');
+}
+

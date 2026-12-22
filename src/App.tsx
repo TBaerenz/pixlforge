@@ -18,7 +18,9 @@ import { PixelMaskColorPanel } from './components/panels/PixelMaskColorPanel';
 import { NewDocumentModal } from './components/modals/NewDocumentModal';
 import { PrivacyModal } from './components/modals/PrivacyModal';
 import { CreatePixelMaskModal } from './components/modals/CreatePixelMaskModal';
+import { AddLayerModal } from './components/modals/AddLayerModal';
 import { PixelMaskResizeModal } from './components/modals/PixelMaskResizeModal';
+import { ImportPixelMaskModal } from './components/modals/ImportPixelMaskModal';
 
 let autosaveRestoreStarted = false;
 const initialStarterDocId = useDocumentStore.getState().activeDocumentId;
@@ -176,6 +178,16 @@ export const App: React.FC = () => {
         docStore.redo();
         return;
       }
+      if (mod && key === 'o' && !e.shiftKey) {
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent('pixlforge:open-file'));
+        return;
+      }
+      if (mod && key === 's' && e.shiftKey) {
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent('pixlforge:export-png'));
+        return;
+      }
       if (mod && key === 's' && !e.shiftKey) {
         e.preventDefault();
         void docStore.exportActiveAsPxf();
@@ -324,8 +336,10 @@ export const App: React.FC = () => {
       <StatusBar />
       <NewDocumentModal />
       <PrivacyModal />
+      <AddLayerModal />
       <CreatePixelMaskModal />
       <PixelMaskResizeModal />
+      <ImportPixelMaskModal />
     </div>
   );
 };
